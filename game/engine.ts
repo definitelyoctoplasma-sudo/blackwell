@@ -390,7 +390,7 @@ function mutate(g: GameState, a: Action): GameState {
     case "difficulty": {
       if(!difficulties.includes(a.value))return g;
       const old=simulationOf(g),mode=old.mode==="Custom"?"Custom":a.value==="Easy"&&old.mode==="Showcase"?"Showcase":"Survival";
-      const settings=old.mode==="Custom"?old:{...old,...presetNumbers[a.value],mode,opening:{...openingDefaults[a.value]},allowBorrowing:mode==="Survival"||old.allowBorrowing};
+     const settings:SimulationSettings=old.mode==="Custom"?old:{...old,...presetNumbers[a.value],mode,opening:{...openingDefaults[a.value]},allowBorrowing:mode==="Survival"||old.allowBorrowing};
       const next={...g,difficulty:a.value,simulation:settings};
       if(a.value===g.difficulty||mode==="Custom")return feedback(next,"Difficulty updated.");
       const n=networkOf(g);
