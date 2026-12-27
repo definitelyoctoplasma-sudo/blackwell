@@ -77,16 +77,10 @@ async function rpc(c:Config,name:string,body:unknown):Promise<Saved>{
   return await res.json() as Saved;
 }
 function failure(e:unknown){return e instanceof ApiError?json({error:e.message},e.status):json({error:"Server unavailable. Check the connection and setup."},503);}
-function localMode(){return process.env.NODE_ENV==="development"&&!process.env.SUPABASE_URL&&!process.env.SUPABASE_ANON_KEY&&!process.env.SUPABASE_SERVICE_ROLE_KEY;}
-export async function GET(req:NextRequest){
-  try{
-    const c=config();
-    if(!c)return json({mode:localMode()?"local":"unconfigured",error:localMode()?undefined:"Set up the Supabase environment variables to enable private accounts."});
-    const s=await session(req,c);
-    if(!s)return clear(req,json({mode:"remote",authenticated:false}));
-    const data=await saved(c,s.id,true);
-    return finish(req,json({mode:"remote",authenticated:true,...(data??{state:null,revision:0})}),s.tokens);
-  }catch(e){return failure(e);}
+function localMode() {
+  return !process.env.SUPABASE_URL &&
+         !process.env.SUPABASE_ANON_KEY &&
+         !process.env.SUPABASE_SERVICE_ROLE_KEY;
 }
 export async function POST(req:NextRequest){
   let refreshed:Tokens|undefined;

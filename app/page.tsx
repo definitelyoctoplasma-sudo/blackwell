@@ -571,7 +571,17 @@ export default function Home() {
   },[]);
   async function authenticate(){
     if(!saveReady||authPending||!password.trim())return;
-    if(accountMode==="local"){setUnlocked(true);setPassword("");return;}
+    if (accountMode === "local") {
+  if (password !== "syndicate") {
+    setSaveIssue("Access denied.");
+    return;
+  }
+
+  setSaveIssue("");
+  setUnlocked(true);
+  setPassword("");
+  return;
+}
     if(accountMode!=="remote")return;
     setAuthPending(true);setSaveIssue("");
     try{
@@ -821,7 +831,7 @@ export default function Home() {
         <div className="gate-bottom">NO PUBLIC DIRECTORY / SESSION 004</div>
         <aside className="gate-disclaimer" aria-label="Development notice">
           <span>Fictional financial game · no real money.</span>
-          {accountMode==="local"&&<span>Local development access: any nonempty phrase.</span>}
+          {accountMode==="local"&&<span>development access: syndicate</span>}
         </aside>
       </main>
     );
