@@ -545,25 +545,11 @@ export default function Home() {
     if(!result.ok)throw new Error(result.data.error||"Account initialization failed.");
     applyServerState(result.data);setUnlocked(true);
   }
-  useEffect(()=>{
-    let cancelled=false;
-    (async()=>{
-      try{
-        const result=await accountRequest();
-        if(cancelled)return;
-        if(!result.ok)throw new Error(result.data.error||"Account service is unavailable.");
-        const mode=result.data.mode??"unconfigured";
-        setAccountMode(mode);
-        if(mode==="local")loadLocalAccount();
-        else if(mode==="remote"&&result.data.authenticated&&result.data.state){
-          // A verified existing session can resume without asking for the password again.
-          applyServerState(result.data);setUnlocked(true);
-        }else if(mode==="unconfigured")setSaveIssue(result.data.error||"Account setup required.");
-      }catch(e){if(!cancelled){setAccountMode("unconfigured");setSaveIssue(e instanceof Error?e.message:"Account service is unavailable.");}}
-      finally{if(!cancelled)setSaveReady(true);}
-    })();
-    return()=>{cancelled=true;};
-  },[]);
+ useEffect(() => {
+  setAccountMode("local");
+  loadLocalAccount();
+  setSaveReady(true);
+}, []);
   useEffect(()=>{
     if(process.env.NODE_ENV==="production"&&"serviceWorker" in navigator){
       navigator.serviceWorker.register("/sw.js").catch(()=>{/* App remains accessible without installation. */});
