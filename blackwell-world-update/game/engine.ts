@@ -1,0 +1,490 @@
+// All money uses integer cents. Ownership uses basis points (10000 = 100%).
+export const companies = [
+  { ticker: "NSAI", name: "Northstar AI", priceCents: 18420, volatility: 1.3 },
+  { ticker: "VNT", name: "Vanta Energy", priceCents: 9264, volatility: 0.8 },
+  { ticker: "CRWN", name: "Crown Media", priceCents: 6108, volatility: 0.9 },
+  { ticker: "ORBT", name: "Orbital Systems", priceCents: 23790, volatility: 1.6 },
+  { ticker: "MRG", name: "Mirage Luxury", priceCents: 4532, volatility: 0.7 },
+  { ticker: "BWH", name: "Blackwell Holdings", priceCents: 51000, volatility: 0.5 },
+  { ticker: "MRW", name: "Morrow Logistics", priceCents: 12465, volatility: 0.5 },
+  { ticker: "HLX", name: "Helix Biosystems", priceCents: 7842, volatility: 1.5 },
+  { ticker: "RDL", name: "Redline Studios", priceCents: 3681, volatility: 1.2 },
+  { ticker: "OBS", name: "Obsidian Technologies", priceCents: 31270, volatility: 1.1 },
+  { ticker: "IVR", name: "Ivory Industries", priceCents: 14620, volatility: 0.6 },
+  { ticker: "PHM", name: "Phantom Communications", priceCents: 8491, volatility: 0.8 },
+  { ticker: "APX", name: "Apex Dynamics", priceCents: 16330, volatility: 1.2 },
+  { ticker: "VGE", name: "Vantage Aerospace", priceCents: 28245, volatility: 0.65 },
+  { ticker: "NVA", name: "Nova Systems", priceCents: 11990, volatility: 1.55 },
+  { ticker: "MFD", name: "Meridian Financial", priceCents: 20755, volatility: 0.5 },
+];
+export const SAVE_KEY = "blackwell-business-save";
+export const GOAL_CENTS = 10_000_000_000;
+const MAX_MONEY = 100_000_000_000_000;
+const MAX_PRICE = 100_000_000;
+const MAX_SHARES = 100_000;
+const HISTORY = 60;
+const STEPS_PER_HOUR = 5;
+export type Difficulty = "Easy" | "Normal" | "Hard";
+export const difficulties: Difficulty[] = ["Easy", "Normal", "Hard"];
+const config = {
+  Easy: { drift: .00085, volatility: .004, growth: .002, revenue: .004, expenses: .001, rate: .04, premium: 1.25 },
+  Normal: { drift: .00018, volatility: .007, growth: .0005, revenue: .0025, expenses: .0014, rate: .08, premium: 1.05 },
+  Hard: { drift: -.00008, volatility: .011, growth: .00012, revenue: .0018, expenses: .0016, rate: .14, premium: .93 },
+};
+export type Offer = {
+  id: string; name: string; initials: string; share: number; amountCents: number;
+  success: number; createdHour: number; expiresHour: number; message: string;
+  status: "Pending" | "Accepted" | "Declined" | "Expired";
+};
+export type Transaction = {
+  id: number; hour: number; kind: string; description: string;
+  cashDelta: number; debtDelta: number; balance: number;
+};
+export type GameState = {
+  schema: 2; world: WorldState; cashCents: number; debtCents: number; valuationCents: number;
+  ownershipBps: number; positions: Record<string, number>;
+  priceHistory: Record<string, number[]>; cashHistory: number[];
+  difficulty: Difficulty; hour: number; step: number; rng: number;
+  offers: Offer[]; transactions: Transaction[]; nextId: number;
+  revenueCents: number; expenseCents: number; feedback: string; feedbackId: number;
+};
+export type Action =
+  | { type: "tick" }
+  | { type: "trade"; ticker: string; quantity: number; buy: boolean }
+  | { type: "offer"; id: string; accept: boolean }
+  | { type: "repay"; cents: number }
+  | { type: "difficulty"; value: Difficulty }
+  | { type: "proposal"; id: string; accept: boolean }
+  | { type: "read-message"; id: string };
+
+function clamp(n: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, n));
+}
+function append(values: number[], value: number) {
+  return [...values.slice(-(HISTORY - 1)), value];
+}
+function feedback(g: GameState, message: string): GameState {
+  return { ...g, feedback: message, feedbackId: g.feedbackId + 1 };
+}
+function record(g: GameState, kind: string, description: string,
+  cashDelta = 0, debtDelta = 0): GameState {
+  return {
+    ...g, cashCents: g.cashCents + cashDelta, debtCents: g.debtCents + debtDelta,
+    cashHistory: append(g.cashHistory, g.cashCents + cashDelta),
+    nextId: g.nextId + 1,
+    transactions: [...g.transactions, {
+      id: g.nextId, hour: g.hour, kind, description, cashDelta, debtDelta,
+      balance: g.cashCents + cashDelta,
+    }],
+  };
+}
+const counterparties = [
+  { name: "Morrow Logistics", initials: "ML", success: 78, share: 4 },
+  { name: "Helix Biosystems", initials: "HB", success: 64, share: 7 },
+  { name: "Redline Studios", initials: "RS", success: 91, share: 2 },
+  { name: "Meridian Capital", initials: "MC", success: 82, share: 5 },
+  { name: "Northstar Partners", initials: "NP", success: 70, share: 3 },
+  { name: "Vortex Holdings", initials: "VH", success: 68, share: 6 },
+  { name: "Sterling Group", initials: "SG", success: 88, share: 3 },
+  { name: "Apex Ventures", initials: "AV", success: 74, share: 4 },
+];
+function makeOffer(g: GameState, index: number, factor: number): Offer {
+  const c = counterparties[index % counterparties.length];
+  return { ...c, id: "OF-" + g.hour + "-" + index,
+    amountCents: Math.max(1, Math.round(g.valuationCents / 100 * c.share * factor * (.85 + g.world.reputation * .003))),
+    createdHour: g.hour, expiresHour: g.hour + 72,
+    status: "Pending",
+    message: "Our investment committee has authorized a minority equity purchase. The proposed terms are attached below.",
+  };
+}
+export function newGame(difficulty: Difficulty = "Easy"): GameState {
+  const g: GameState = {
+    schema: 2, world: createWorld(0, 10_000_000, "MEMBER"), cashCents: 2_500_000, debtCents: 15_000_000,
+    valuationCents: 10_000_000, ownershipBps: 10_000,
+    positions: {}, priceHistory: Object.fromEntries(companies.map(c => [c.ticker, [c.priceCents, c.priceCents]])),
+    cashHistory: [2_500_000, 2_500_000], difficulty, hour: 0, step: 0, rng: 345891234,
+    offers: [], transactions: [{
+      id: 1, hour: 0, kind: "Opening", description: "Opening capital and outstanding startup loan",
+      cashDelta: 2_500_000, debtDelta: 15_000_000, balance: 2_500_000,
+    }], nextId: 2, revenueCents: 0, expenseCents: 0, feedback: "", feedbackId: 0,
+  };
+  return { ...g, offers: [0, 1, 2].map((i) => makeOffer(g, i, config[difficulty].premium * (0.9 + i * .12))) };
+}
+export function priceOf(g: GameState, ticker: string) {
+  const h = g.priceHistory[ticker];
+  return h ? h[h.length - 1] : 0;
+}
+export function totals(g: GameState) {
+  const portfolioCents = companies.reduce((sum, c) => sum + priceOf(g, c.ticker) * (g.positions[c.ticker] || 0), 0);
+  const equityCents = Math.round(g.valuationCents / 10_000 * g.ownershipBps);
+  const assetsCents = g.cashCents + portfolioCents + equityCents;
+  return { portfolioCents, equityCents, assetsCents, netWorthCents: assetsCents - g.debtCents };
+}
+export function memberLevel(g: GameState) {
+  const net = totals(g).netWorthCents;
+  if (net >= GOAL_CENTS && g.debtCents === 0 && g.ownershipBps > 0) return "PRINCIPAL";
+  if (net >= 1_000_000_000) return "DIRECTOR";
+  if (net >= 100_000_000) return "EXECUTIVE";
+  if (net >= 0 && g.debtCents === 0) return "ESTABLISHED";
+  return "MEMBER";
+}
+export function gameTime(hour: number) {
+  return "Day " + (Math.floor(hour / 24) + 1) + " · " + String(hour % 24).padStart(2, "0") + ":00";
+}
+function advance(g: GameState): GameState {
+  const c = config[g.difficulty];
+  let rng = g.rng;
+  const random = () => {
+    rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
+    return rng / 4294967296;
+  };
+  const shared = (random() - .5) * c.volatility;
+  const priceHistory = Object.fromEntries(companies.map(company => {
+    const movement = c.drift + shared * .4 + (random() + random() - 1) * c.volatility * company.volatility;
+    const price = clamp(Math.round(priceOf(g, company.ticker) * (1 + movement)), 1, MAX_PRICE);
+    return [company.ticker, append(g.priceHistory[company.ticker], price)];
+  }));
+  let next: GameState = { ...g, priceHistory, rng, step: (g.step + 1) % STEPS_PER_HOUR };
+  if (next.step !== 0) return next;
+  next.hour += 1;
+  // Operating results accrue once per simulated hour, as the owner's share.
+  const revenue = Math.round(g.valuationCents * c.revenue * (.7 + random() * .6) * g.ownershipBps / 10000);
+  const expense = Math.round(g.valuationCents * c.expenses * (1 - g.world.efficiencyBps / 10000) * (.8 + random() * .4) * g.ownershipBps / 10000);
+  const interest = Math.round(g.debtCents * c.rate / 8760);
+  const profit = revenue - expense;
+  const cashDelta = clamp(profit, -g.cashCents, MAX_MONEY - g.cashCents);
+  const shortfall = Math.max(0, -profit - g.cashCents);
+  const debtDelta = Math.min(MAX_MONEY - g.debtCents, interest + shortfall);
+  const valuationCents = clamp(Math.round(g.valuationCents * (1 + c.growth + (random() - .5) * c.volatility)), 100_000, MAX_MONEY);
+  next = record({
+    ...next, rng, valuationCents,
+    revenueCents: Math.min(MAX_MONEY, g.revenueCents + revenue),
+    expenseCents: Math.min(MAX_MONEY, g.expenseCents + expense),
+    offers: g.offers.map(o => o.status === "Pending" && o.expiresHour <= next.hour
+      ? { ...o, status: "Expired" as const } : o),
+  }, "Operations", "Hourly revenue, expenses and loan interest", cashDelta, debtDelta);
+  if (next.hour % 24 === 0 && next.ownershipBps >= 200) {
+    const index = Math.floor(random() * counterparties.length);
+    next = { ...next, rng, offers: [...next.offers, makeOffer(next, index, c.premium * (.8 + random() * .4))] };
+    next.rng = rng;
+  }
+  next = advanceWorld(next, random);
+  return { ...next, rng };
+}
+function mutate(g: GameState, a: Action): GameState {
+  switch (a.type) {
+    case "tick": return advance(g);
+    case "proposal": return resolveProposal(g, a.id, a.accept);
+    case "read-message": return { ...g, world:{ ...g.world, messages:g.world.messages.map(m => m.id === a.id ? { ...m, read:true } : m) } };
+    case "difficulty":
+      return difficulties.includes(a.value) ? feedback({ ...g, difficulty: a.value }, "Difficulty updated.") : g;
+    case "trade": {
+      const price = priceOf(g, a.ticker);
+      const qty = a.quantity;
+      const owned = g.positions[a.ticker] || 0;
+      if (!price || !Number.isSafeInteger(qty) || qty < 1 || qty > MAX_SHARES)
+        return feedback(g, "Enter a valid whole share quantity.");
+      const total = price * qty;
+      if (a.buy && (total > g.cashCents || owned + qty > MAX_SHARES)) return feedback(g, "Insufficient capital or position limit reached.");
+      if (!a.buy && (qty > owned || g.cashCents + total > MAX_MONEY)) return feedback(g, "Insufficient shares or account limit reached.");
+      const updated = { ...g, positions: { ...g.positions, [a.ticker]: owned + (a.buy ? qty : -qty) } };
+      return feedback(record(updated, a.buy ? "Buy" : "Sell", qty + " shares of " + a.ticker, a.buy ? -total : total), "Transaction settled.");
+    }
+    case "offer": {
+      const o = g.offers.find(x => x.id === a.id);
+      if (!o || o.status !== "Pending" || o.expiresHour <= g.hour) return feedback(g, "This offer is no longer open.");
+      if (a.accept && (g.ownershipBps < o.share * 100 || g.cashCents + o.amountCents > MAX_MONEY)) return feedback(g, "Offer exceeds available equity or account limit.");
+      const updated: GameState = { ...g, offers: g.offers.map(x => x.id === o.id ? { ...x, status: a.accept ? "Accepted" : "Declined" } : x) };
+      if (!a.accept) return feedback(record(updated, "Offer declined", o.name), "Offer declined.");
+      updated.ownershipBps -= o.share * 100;
+      const next = reputation(record(updated, "Equity sale", o.name + " · " + o.share + "% ownership", o.amountCents),1);
+      const rival = next.world.rivals.find(r => r.name === o.name);
+      if (rival) next.world = { ...next.world, rivals:next.world.rivals.map(r => r.id === rival.id
+        ? { ...r, acquiredBps:r.acquiredBps + o.share * 100,
+          netWorthCents:clamp(r.netWorthCents + Math.round(g.valuationCents / 100 * o.share) - o.amountCents,100_000,MAX_MONEY) } : r) };
+      return feedback(next, "Agreement accepted.");
+    }
+    case "repay": {
+      if (!Number.isSafeInteger(a.cents) || a.cents < 1 || a.cents > g.cashCents || a.cents > g.debtCents)
+        return feedback(g, "Enter an amount within your balance and outstanding debt.");
+      return feedback(record(g, "Loan repayment", "Startup loan principal repayment", -a.cents, -a.cents), "Repayment settled.");
+    }
+  }
+}
+
+// The fictional corporate network: persistent messages, decisions and rival profiles.
+export type Rival = {
+  id: string; name: string; industry: string; style: string;
+  valuationCents: number; netWorthCents: number; portfolioCents: number;
+  reputation: number; acquiredBps: number;
+};
+export type Proposal = {
+  id: string; kind: "Expansion" | "Efficiency" | "Acquisition" | "Review";
+  title: string; createdHour: number; expiresHour: number; costCents: number;
+  minImpactBps: number; maxImpactBps: number; durationHours: number;
+  status: "Pending" | "Approved" | "Declined" | "Expired" | "Completed";
+  resolutionHour: number | null; outcome: string;
+};
+export type WorldMessage = {
+  id: string; hour: number; category: "Corporate" | "Market" | "Members" | "Compliance" | "System";
+  sender: string; subject: string; body: string; read: boolean;
+  proposalId?: string; ticker?: string;
+};
+export type WorldState = {
+  startedHour: number; reputation: number; efficiencyBps: number;
+  rivals: Rival[]; proposals: Proposal[]; messages: WorldMessage[];
+  nextMessageId: number; highestLevel: string;
+};
+const rivalTemplates = [
+  { id: "meridian", name: "Meridian Capital", industry: "Finance", style: "Conservative", val: 4_500_000, worth: 3_600_000, portfolio: 900_000 },
+  { id: "vortex", name: "Vortex Holdings", industry: "Acquisitions", style: "Aggressive", val: 2_700_000, worth: 2_100_000, portfolio: 420_000 },
+  { id: "sterling", name: "Sterling Group", industry: "Financial services", style: "Established", val: 8_000_000, worth: 6_200_000, portfolio: 1_800_000 },
+  { id: "apex", name: "Apex Ventures", industry: "Technology", style: "Growth", val: 850_000, worth: 620_000, portfolio: 150_000 },
+  { id: "northstar", name: "Northstar Partners", industry: "Diversified", style: "Balanced", val: 1_600_000, worth: 1_300_000, portfolio: 370_000 },
+];
+function addMessage(w: WorldState, hour: number, data: Omit<WorldMessage, "hour" | "read" | "id">): WorldState {
+  return { ...w, nextMessageId: w.nextMessageId + 1, messages: [...w.messages,
+    { ...data, id: "MSG-" + w.nextMessageId, hour, read: false }] };
+}
+function tell(g: GameState, data: Omit<WorldMessage, "hour" | "read" | "id">): GameState {
+  return { ...g, world: addMessage(g.world, g.hour, data) };
+}
+function newProposal(hour: number, value: number, kind: Proposal["kind"]): Proposal {
+  const details = {
+    Expansion: { title: "Regional expansion", cost: .055, min: -250, max: 1100, duration: 12 },
+    Efficiency: { title: "Operations modernization", cost: .025, min: -50, max: 480, duration: 8 },
+    Acquisition: { title: "Subsidiary acquisition", cost: .08, min: -400, max: 1600, duration: 16 },
+    Review: { title: "Routine account review", cost: 0, min: 0, max: 0, duration: 0 },
+  }[kind];
+  return { id: "PR-" + hour + "-" + kind, kind, title: details.title,
+    createdHour: hour, expiresHour: hour + (kind === "Review" ? 48 : 72),
+    costCents: Math.round(value * details.cost), minImpactBps: details.min,
+    maxImpactBps: details.max, durationHours: details.duration, status: "Pending",
+    resolutionHour: null, outcome: "" };
+}
+function proposalMessage(w: WorldState, p: Proposal, hour: number) {
+  return addMessage({ ...w, proposals: [...w.proposals, p] }, hour, {
+    category: p.kind === "Review" ? "Compliance" : "Corporate",
+    sender: p.kind === "Review" ? "Fictional Regulatory Office" : "Executive Management",
+    subject: p.title,
+    body: p.kind === "Review"
+      ? "A routine fictional account review is due. Confirm that the company records are ready for review before the deadline. There is no charge for confirming. A missed deadline can incur a simulated administrative penalty."
+      : "The management team has submitted a proposal for your approval. The projected valuation range is uncertain; actual results will be reported after the project completes.",
+    proposalId: p.id,
+  });
+}
+function createWorld(hour: number, valuationCents: number, level: string): WorldState {
+  let w: WorldState = {
+    startedHour: hour, reputation: 50, efficiencyBps: 0,
+    rivals: rivalTemplates.map((r,i) => ({
+      id:r.id, name:r.name, industry:r.industry, style:r.style,
+      valuationCents:r.val * 100, netWorthCents:r.worth * 100,
+      portfolioCents:r.portfolio * 100, reputation: 65 + i * 4, acquiredBps: 0,
+    })),
+    proposals: [], messages: [], nextMessageId: 1, highestLevel: level,
+  };
+  w = addMessage(w, hour, { category:"System", sender:"Private Register", subject:"Operating brief",
+    body:"Your corporate network is active. Member reports, management proposals and simulated account reviews will arrive as active play progresses." });
+  return proposalMessage(w, newProposal(hour, valuationCents, "Expansion"), hour);
+}
+function reputation(g: GameState, delta: number): GameState {
+  return { ...g, world: { ...g.world, reputation: clamp(g.world.reputation + delta, 0, 100) } };
+}
+function updateProposal(g: GameState, proposal: Proposal): GameState {
+  return { ...g, world: { ...g.world, proposals: g.world.proposals.map(p => p.id === proposal.id ? proposal : p) } };
+}
+function changeValuation(g: GameState, bps: number): GameState {
+  return { ...g, valuationCents: clamp(Math.round(g.valuationCents * (1 + bps / 10000)), 100_000, MAX_MONEY) };
+}
+function fmt(amountCents: number) {
+  return (amountCents / 100).toLocaleString("en-US", { style:"currency", currency:"USD" });
+}
+// Charges always use the central cash account. If cash is insufficient,
+// the unpaid portion is recorded as a simulated liability, never a negative cash balance.
+function charge(g: GameState, kind: string, description: string, amount: number): GameState {
+  const paid = Math.min(g.cashCents, amount);
+  const unpaid = Math.min(MAX_MONEY - g.debtCents, amount - paid);
+  return record({ ...g, expenseCents: Math.min(MAX_MONEY, g.expenseCents + paid + unpaid) },
+    kind, description, -paid, unpaid);
+}
+function resolveProposal(g: GameState, id: string, accept: boolean): GameState {
+  const p = g.world.proposals.find(item => item.id === id);
+  if (!p || p.status !== "Pending" || p.expiresHour <= g.hour) return feedback(g, "This decision is no longer open.");
+  if (p.kind === "Review") {
+    if (!accept) return feedback(g, "The review remains open until completed or its deadline passes.");
+    let next = updateProposal(g, { ...p, status:"Completed", outcome:"Company records confirmed. Review closed." });
+    next = reputation(next, 3);
+    next = record(next, "Account review", "Routine fictional review completed");
+    return feedback(tell(next, { category:"Compliance", sender:"Fictional Regulatory Office",
+      subject:"Review completed", body:"The routine review has been recorded as complete." }), "Review completed.");
+  }
+  if (!accept) return feedback(record(updateProposal(g, { ...p, status:"Declined", outcome:"Management proposal declined." }),
+    "Proposal declined", p.title), "Proposal declined.");
+  if (g.ownershipBps === 0) return feedback(g, "You must retain company equity to fund a project.");
+  if (p.costCents > g.cashCents) return feedback(g, "Insufficient operating capital for this project.");
+  let next = charge(g, "Project funding", p.title, p.costCents);
+  next = updateProposal(next, { ...p, status:"Approved", resolutionHour:g.hour + p.durationHours, outcome:"Project in progress." });
+  return feedback(next, "Project approved. Results will arrive in " + p.durationHours + " simulated hours.");
+}
+function advanceWorld(g: GameState, random: () => number): GameState {
+  let next = g;
+  const age = g.hour - g.world.startedHour;
+  const favor = g.difficulty === "Easy" ? .76 : g.difficulty === "Normal" ? .55 : .38;
+  // First settle existing deadlines and completed projects.
+  for (const p of g.world.proposals) {
+    if (p.status === "Pending" && p.expiresHour <= g.hour) {
+      if (p.kind === "Review") {
+        const fee = Math.round(next.valuationCents * (g.difficulty === "Easy" ? .003 : g.difficulty === "Normal" ? .006 : .012) * next.ownershipBps / 10000);
+        next = charge(next, "Review penalty", "Missed fictional review deadline", fee);
+        next = reputation(next, -5);
+        next = updateProposal(next, { ...p, status:"Expired", outcome:"Missed deadline. Administrative charge: " + fmt(fee) + "." });
+        next = tell(next, { category:"Compliance", sender:"Fictional Regulatory Office", subject:"Review deadline missed",
+          body:"An administrative charge of " + fmt(fee) + " has been recorded. Any unpaid amount is added to liabilities.", proposalId:p.id });
+      } else next = updateProposal(next, { ...p, status:"Expired", outcome:"The proposal expired without approval." });
+    } else if (p.status === "Approved" && p.resolutionHour !== null && p.resolutionHour <= g.hour) {
+      const success = random() < favor;
+      const impact = Math.round(success ? p.maxImpactBps * (.35 + random() * .65) : p.minImpactBps * (.3 + random() * .7));
+      next = changeValuation(next, impact);
+      const reducedCosts = success && p.kind === "Efficiency" && next.world.efficiencyBps < 2500;
+      if (reducedCosts) next = { ...next, world:{ ...next.world, efficiencyBps: Math.min(2500, next.world.efficiencyBps + 400) } };
+      next = reputation(next, success ? 4 : -3);
+      const outcome = "Valuation impact: " + (impact >= 0 ? "+" : "") + (impact / 100).toFixed(2) + "%." +
+        (reducedCosts ? " Future operating costs were reduced." : "");
+      next = record(next, "Project completed", p.title + " · " + outcome);
+      next = updateProposal(next, { ...p, status:"Completed", outcome });
+      next = tell(next, { category:"Corporate", sender:"Executive Management", subject:p.title + " · Results", body:outcome, proposalId:p.id });
+    }
+  }
+  // Competitors evolve on their own, even if the user takes no financial actions.
+  if (age > 0 && age % 6 === 0) {
+    const rivals = next.world.rivals.map((r,i) => {
+      const movement = (g.difficulty === "Easy" ? .0005 : g.difficulty === "Normal" ? .002 : .004)
+        + (random() - .5) * ([.012,.045,.018,.035,.022][i] ?? .02);
+      const portfolioMovement = movement * .6 + (random() - .5) * .015;
+      return { ...r,
+        valuationCents:clamp(Math.round(r.valuationCents * (1 + movement)),100_000, MAX_MONEY),
+        netWorthCents:clamp(Math.round(r.netWorthCents * (1 + movement * .8)),100_000,MAX_MONEY),
+        portfolioCents:clamp(Math.round(r.portfolioCents * (1 + portfolioMovement)),0,MAX_MONEY),
+        reputation:clamp(r.reputation + (movement > .004 ? 1 : movement < -.004 ? -1 : 0),0,100),
+      };
+    });
+    next = { ...next, world:{ ...next.world, rivals } };
+  }
+  // A linked development every twelve simulated hours: actual financial or market impact.
+  if (age > 0 && age % 12 === 0) {
+    const positive = random() < favor;
+    const category = Math.floor(random() * 3);
+    if (category === 0) {
+      const amount = Math.round(next.valuationCents * (.004 + random() * .008) * next.ownershipBps / 10000);
+      const impact = positive ? 70 + Math.round(random() * 130) : -50 - Math.round(random() * 100);
+      next = changeValuation(next, impact);
+      if (positive) {
+        const paid = Math.min(MAX_MONEY - next.cashCents, amount);
+        next = record({ ...next, revenueCents:Math.min(MAX_MONEY, next.revenueCents + paid) }, "Client contract", "New client contract settled", paid);
+      } else next = charge(next, "Operating setback", "Unexpected service cost", amount);
+      next = reputation(next, positive ? 2 : -2);
+      next = tell(next, { category:"Corporate", sender:"Executive Management", subject:positive ? "Client contract settled" : "Unexpected operating cost",
+        body:(positive ? "Contract proceeds: " : "Additional cost: ") + fmt(amount) +
+          ". Company valuation adjusted " + (impact / 100).toFixed(2) + "%." });
+    } else if (category === 1) {
+      const asset = companies[Math.floor(random() * companies.length)];
+      const old = priceOf(next,asset.ticker);
+      const movement = (positive ? 1 : -1) * (.012 + random() * .038);
+      const price = clamp(Math.round(old * (1 + movement)),1,MAX_PRICE);
+      next = { ...next, priceHistory:{ ...next.priceHistory, [asset.ticker]:append(next.priceHistory[asset.ticker],price) } };
+      next = tell(next, { category:"Market", sender:"Research Desk", subject:asset.name + " bulletin",
+        body:(positive ? "A strong fictional earnings report " : "A weaker fictional outlook ") +
+          "moved " + asset.ticker + " to " + fmt(price) + " from " + fmt(old) + ".", ticker:asset.ticker });
+    } else {
+      const r = next.world.rivals[Math.floor(random() * next.world.rivals.length)];
+      const movement = (random() < .55 ? 1 : -1) * (.012 + random() * .04);
+      const updated = { ...r, valuationCents:clamp(Math.round(r.valuationCents * (1 + movement)),100_000,MAX_MONEY),
+        netWorthCents:clamp(Math.round(r.netWorthCents * (1 + movement * .75)),100_000,MAX_MONEY) };
+      next = { ...next, world:{ ...next.world, rivals:next.world.rivals.map(x => x.id === r.id ? updated : x) } };
+      next = tell(next, { category:"Members", sender:"Private Research Desk", subject:r.name + (movement > 0 ? " expansion" : " restructuring"),
+        body:"The member's estimated company valuation changed by " + (movement*100).toFixed(2) + "%." });
+    }
+  }
+  if (age > 0 && age % 24 === 0 && next.ownershipBps > 0) {
+    const senior = ["ESTABLISHED","EXECUTIVE","DIRECTOR","PRINCIPAL"].includes(memberLevel(next));
+    const kind = senior && random() < .4 ? "Acquisition" : random() < .5 ? "Efficiency" : "Expansion";
+    next = { ...next, world:proposalMessage(next.world, newProposal(g.hour,next.valuationCents,kind), g.hour) };
+  }
+  if (age >= 12 && (age - 12) % 72 === 0) {
+    next = { ...next, world:proposalMessage(next.world, newProposal(g.hour,next.valuationCents,"Review"),g.hour) };
+  }
+  return next;
+}
+function syncMemberLevel(g: GameState): GameState {
+  const level = memberLevel(g);
+  const levels = ["MEMBER","ESTABLISHED","EXECUTIVE","DIRECTOR","PRINCIPAL"];
+  if (levels.indexOf(level) <= levels.indexOf(g.world.highestLevel)) return g;
+  return tell({ ...g, world:{ ...g.world, highestLevel:level } }, {
+    category:"System", sender:"Private Register", subject:"Membership classification updated",
+    body:"Current classification: " + level + ". " +
+      (level === "MEMBER" ? "Standard corporate services remain available." : "Acquisition proposals are now eligible while this classification is maintained."),
+  });
+}
+
+export function applyAction(g: GameState, a: Action): GameState {
+  return syncMemberLevel(mutate(g, a));
+}
+// Local prototype save validation. A production server must independently validate writes.
+export function loadGame(raw: string): GameState | null {
+  try {
+    const g = JSON.parse(raw) as Omit<GameState,"schema"|"world"> & { schema:1 | 2; world?: WorldState };
+    const natural = (v: unknown, max = MAX_MONEY) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+    const signed = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && Math.abs(v) <= MAX_MONEY;
+    if (!g || (g.schema !== 1 && g.schema !== 2) || !difficulties.includes(g.difficulty)
+      || !natural(g.cashCents) || !natural(g.debtCents) || !natural(g.valuationCents)
+      || !natural(g.ownershipBps, 10000) || !natural(g.hour) || !natural(g.step, 4)
+      || !natural(g.rng, 4294967295) || !natural(g.nextId) || !natural(g.feedbackId)
+      || !natural(g.revenueCents) || !natural(g.expenseCents)
+      || !g.positions || typeof g.positions !== "object" || !g.priceHistory
+      || !Array.isArray(g.cashHistory) || g.cashHistory.length < 2 || g.cashHistory.length > HISTORY
+      || !g.cashHistory.every(x => natural(x))
+      || !Array.isArray(g.offers) || !g.offers.length || !Array.isArray(g.transactions) || !g.transactions.length)
+      return null;
+    if (Object.keys(g.positions).some(t => !companies.some(c => c.ticker === t) || !natural(g.positions[t], MAX_SHARES))) return null;
+    for (const c of companies) {
+      const h = g.priceHistory[c.ticker];
+      if (!Array.isArray(h) || h.length < 2 || h.length > HISTORY || !h.every(x => natural(x, MAX_PRICE) && x > 0)) return null;
+    }
+    if (g.offers.some(o => !o || typeof o.id !== "string" || typeof o.name !== "string"
+      || typeof o.initials !== "string" || typeof o.message !== "string" || !natural(o.share, 100) || o.share < 1
+      || !natural(o.amountCents) || !natural(o.success, 100) || !natural(o.createdHour) || !natural(o.expiresHour)
+      || !["Pending","Accepted","Declined","Expired"].includes(o.status))) return null;
+    if (g.transactions.some(t => !t || !natural(t.id) || !natural(t.hour) || typeof t.kind !== "string"
+      || typeof t.description !== "string" || !signed(t.cashDelta) || !signed(t.debtDelta) || !natural(t.balance))) return null;
+    if (g.nextId !== g.transactions[g.transactions.length - 1].id + 1 || g.transactions[g.transactions.length - 1].balance !== g.cashCents) return null;
+    const base = { ...g, schema:2 as const, world:createWorld(g.hour,g.valuationCents,"MEMBER"), feedback:"" };
+    if (g.schema === 1) {
+      base.world.highestLevel = memberLevel(base);
+      base.world.rivals = base.world.rivals.map(r => ({ ...r,
+        acquiredBps: Math.min(10000, g.offers.filter(o => o.status === "Accepted" && o.name === r.name).reduce((sum,o) => sum + o.share * 100, 0)) }));
+      return base;
+    }
+    const w = g.world;
+    if (!w || !natural(w.startedHour,g.hour) || !natural(w.reputation,100) || !natural(w.efficiencyBps,2500)
+      || !natural(w.nextMessageId) || !["MEMBER","ESTABLISHED","EXECUTIVE","DIRECTOR","PRINCIPAL"].includes(w.highestLevel)
+      || !Array.isArray(w.rivals) || w.rivals.length !== 5 || !Array.isArray(w.proposals) || !Array.isArray(w.messages)) return null;
+    if (w.rivals.some(r => !r || typeof r.id !== "string" || typeof r.name !== "string" || typeof r.industry !== "string"
+      || typeof r.style !== "string" || !natural(r.valuationCents) || !natural(r.netWorthCents) || !natural(r.portfolioCents)
+      || !natural(r.reputation,100) || !natural(r.acquiredBps,10000))) return null;
+    if (w.proposals.some(p => !p || typeof p.id !== "string" || typeof p.title !== "string" || typeof p.outcome !== "string"
+      || !["Expansion","Efficiency","Acquisition","Review"].includes(p.kind)
+      || !["Pending","Approved","Declined","Expired","Completed"].includes(p.status)
+      || !natural(p.createdHour,g.hour) || !natural(p.expiresHour) || !natural(p.costCents)
+      || !signed(p.minImpactBps) || p.minImpactBps < -10000 || p.minImpactBps > 0
+      || !natural(p.maxImpactBps,10000) || !natural(p.durationHours,72)
+      || (p.resolutionHour !== null && !natural(p.resolutionHour)))) return null;
+    if (w.messages.some(m => !m || typeof m.id !== "string" || !natural(m.hour,g.hour) || typeof m.read !== "boolean"
+      || !["Corporate","Market","Members","Compliance","System"].includes(m.category)
+      || typeof m.sender !== "string" || typeof m.subject !== "string" || typeof m.body !== "string"
+      || (m.proposalId !== undefined && !w.proposals.some(p => p.id === m.proposalId))
+      || (m.ticker !== undefined && !companies.some(c => c.ticker === m.ticker)))) return null;
+    if (new Set(w.messages.map(m=>m.id)).size !== w.messages.length || new Set(w.proposals.map(p=>p.id)).size !== w.proposals.length
+      || w.nextMessageId !== w.messages.length + 1) return null;
+    return { ...base, world:w };
+  } catch { return null; }
+}

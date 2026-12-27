@@ -1,0 +1,876 @@
+// All money uses integer cents. Ownership uses basis points (10000 = 100%).
+export const companies = [
+  { ticker: "NSAI", name: "Northstar AI", priceCents: 18420, volatility: 1.3, industry: "Artificial intelligence", description: "Growth-oriented cloud and research software", drift: 1.3, outstandingShares: 20000000 },
+  { ticker: "VNT", name: "Vanta Energy", priceCents: 9264, volatility: 0.8, industry: "Energy", description: "Energy distribution with cyclical demand", drift: 0.75, outstandingShares: 16000000 },
+  { ticker: "CRWN", name: "Crown Media", priceCents: 6108, volatility: 0.9, industry: "Media", description: "Subscription and content licensing", drift: 0.9, outstandingShares: 9000000 },
+  { ticker: "ORBT", name: "Orbital Systems", priceCents: 23790, volatility: 1.6, industry: "Aerospace", description: "Speculative satellite and aerospace systems", drift: 1.45, outstandingShares: 11000000 },
+  { ticker: "MRG", name: "Mirage Luxury", priceCents: 4532, volatility: 0.7, industry: "Consumer goods", description: "Luxury retail and consumer brands", drift: 0.85, outstandingShares: 8000000 },
+  { ticker: "BWH", name: "Blackwell Holdings", priceCents: 51000, volatility: 0.5, industry: "Diversified", description: "Established diversified commercial holding", drift: 0.65, outstandingShares: 27000000 },
+  { ticker: "MRW", name: "Morrow Logistics", priceCents: 12465, volatility: 0.5, industry: "Logistics", description: "Stable transport and warehousing contracts", drift: 0.7, outstandingShares: 12000000 },
+  { ticker: "HLX", name: "Helix Biosystems", priceCents: 7842, volatility: 1.5, industry: "Biotechnology", description: "Research-led biotechnology with uneven development cycles", drift: 1.15, outstandingShares: 10000000 },
+  { ticker: "RDL", name: "Redline Studios", priceCents: 3681, volatility: 1.2, industry: "Entertainment", description: "Independent entertainment production", drift: 0.95, outstandingShares: 5000000 },
+  { ticker: "OBS", name: "Obsidian Technologies", priceCents: 31270, volatility: 1.1, industry: "Technology", description: "Enterprise hardware and software", drift: 1.15, outstandingShares: 24000000 },
+  { ticker: "IVR", name: "Ivory Industries", priceCents: 14620, volatility: 0.6, industry: "Industrial", description: "Manufacturing and infrastructure", drift: 0.65, outstandingShares: 14000000 },
+  { ticker: "PHM", name: "Phantom Communications", priceCents: 8491, volatility: 0.8, industry: "Telecommunications", description: "Communications infrastructure", drift: 0.8, outstandingShares: 17000000 },
+  { ticker: "APX", name: "Apex Dynamics", priceCents: 16330, volatility: 1.2, industry: "Technology", description: "Growth-focused industrial automation", drift: 1.35, outstandingShares: 19000000 },
+  { ticker: "VGE", name: "Vantage Aerospace", priceCents: 28245, volatility: 0.65, industry: "Aerospace", description: "Established aviation supplier", drift: 0.75, outstandingShares: 15000000 },
+  { ticker: "NVA", name: "Nova Systems", priceCents: 11990, volatility: 1.55, industry: "Artificial intelligence", description: "Early-stage enterprise AI products", drift: 1.4, outstandingShares: 21000000 },
+  { ticker: "MFD", name: "Meridian Financial", priceCents: 20755, volatility: 0.5, industry: "Finance", description: "Established business lending and accounting", drift: 0.6, outstandingShares: 23000000 },
+];
+export const SAVE_KEY = "blackwell-business-save";
+export const GOAL_CENTS = 10_000_000_000;
+const MAX_MONEY = 100_000_000_000_000;
+const MAX_PRICE = 100_000_000;
+const MAX_SHARES = 100_000;
+const HISTORY = 60;
+const STEPS_PER_HOUR = 5;
+export type Difficulty = "Easy" | "Normal" | "Hard";
+export const difficulties: Difficulty[] = ["Easy", "Normal", "Hard"];
+const config = {
+  Easy: { drift: .00085, volatility: .004, growth: .002, revenue: .004, expenses: .001, rate: .04, premium: 1.25 },
+  Normal: { drift: .00018, volatility: .007, growth: .0005, revenue: .0025, expenses: .0014, rate: .08, premium: 1.05 },
+  Hard: { drift: -.00008, volatility: .011, growth: .00012, revenue: .0018, expenses: .0016, rate: .14, premium: .93 },
+};
+export type Offer = {
+  id: string; name: string; initials: string; share: number; amountCents: number;
+  success: number; createdHour: number; expiresHour: number; message: string;
+  status: "Pending" | "Accepted" | "Declined" | "Expired";
+};
+export type Transaction = {
+  id: number; hour: number; kind: string; description: string;
+  cashDelta: number; debtDelta: number; balance: number;
+};
+// Fixed-rate, invented accounting units; never real currencies or crypto assets.
+export const currencyCatalog = [
+  { code: "XCR", name: "Network accounting unit", rateCents: 125 },
+  { code: "ECR", name: "Regional accounting unit", rateCents: 250 },
+  { code: "GLD", name: "Reserve accounting unit", rateCents: 5000 },
+] as const;
+export type CurrencyCode = typeof currencyCatalog[number]["code"];
+export const subsidiaryCatalog = [
+  { id:"dispatch", name:"Dispatch Logistics", industry:"Logistics", costCents:500_000, revenueCents:4600, expenseCents:1800 },
+  { id:"vector", name:"Vector Systems", industry:"Technology", costCents:1_200_000, revenueCents:9900, expenseCents:3800 },
+  { id:"harbor", name:"Harbor Services", industry:"Business services", costCents:1_800_000, revenueCents:14500, expenseCents:5300 },
+] as const;
+export type Subsidiary = { id:string; name:string; industry:string; valueCents:number; revenueCents:number; expenseCents:number; active:boolean; acquiredHour:number };
+export type FinanceExtension = { balances:Record<CurrencyCode,number>; subsidiaries:Subsidiary[]; restructuredHour:number|null; recoveryHour:number|null };
+function defaultFinance():FinanceExtension {
+  return {balances:{XCR:0,ECR:0,GLD:0},subsidiaries:[],restructuredHour:null,recoveryHour:null};
+}
+export function financeOf(g:GameState):FinanceExtension { return g.finance??defaultFinance(); }
+export type GameState = {
+  finance?:FinanceExtension;
+  watchlist?: string[]; marketProfile?: "Steady" | "Standard" | "Dynamic"; schema: 3; world: WorldState; records: RecordsState; cashCents: number; debtCents: number; valuationCents: number;
+  ownershipBps: number; positions: Record<string, number>;
+  priceHistory: Record<string, number[]>; cashHistory: number[];
+  difficulty: Difficulty; hour: number; step: number; rng: number;
+  offers: Offer[]; transactions: Transaction[]; nextId: number;
+  revenueCents: number; expenseCents: number; feedback: string; feedbackId: number;
+};
+export type Action =
+  | { type: "tick" }
+  | { type:"convert"; code:CurrencyCode; units:number; buy:boolean }
+  | { type:"subsidiary-buy"; id:string }
+  | { type:"subsidiary-sell"; id:string }
+  | { type:"subsidiary-toggle"; id:string }
+  | { type:"debt-restructure" }
+  | { type:"debt-recovery" }
+  | { type: "watch"; ticker: string }
+  | { type: "market-profile"; value: "Steady" | "Standard" | "Dynamic" }
+  | { type: "borrow"; cents: number }
+  | { type: "buyback"; name: string; share: number }
+  | { type: "trade"; ticker: string; quantity: number; buy: boolean }
+  | { type: "offer"; id: string; accept: boolean }
+  | { type: "repay"; cents: number }
+  | { type: "difficulty"; value: Difficulty }
+  | { type: "proposal"; id: string; accept: boolean }
+  | { type: "read-message"; id: string }
+  | { type: "counter"; id: string; share: number; cents: number };
+
+function clamp(n: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, n));
+}
+function append(values: number[], value: number) {
+  return [...values.slice(-(HISTORY - 1)), value];
+}
+function feedback(g: GameState, message: string): GameState {
+  return { ...g, feedback: message, feedbackId: g.feedbackId + 1 };
+}
+function record(g: GameState, kind: string, description: string,
+  cashDelta = 0, debtDelta = 0): GameState {
+  return {
+    ...g, cashCents: g.cashCents + cashDelta, debtCents: g.debtCents + debtDelta,
+    cashHistory: append(g.cashHistory, g.cashCents + cashDelta),
+    nextId: g.nextId + 1,
+    transactions: [...g.transactions, {
+      id: g.nextId, hour: g.hour, kind, description, cashDelta, debtDelta,
+      balance: g.cashCents + cashDelta,
+    }],
+  };
+}
+const counterparties = [
+  { name: "Morrow Logistics", initials: "ML", success: 78, share: 4 },
+  { name: "Helix Biosystems", initials: "HB", success: 64, share: 7 },
+  { name: "Redline Studios", initials: "RS", success: 91, share: 2 },
+  { name: "Meridian Capital", initials: "MC", success: 82, share: 5 },
+  { name: "Northstar Partners", initials: "NP", success: 70, share: 3 },
+  { name: "Vortex Holdings", initials: "VH", success: 68, share: 6 },
+  { name: "Sterling Group", initials: "SG", success: 88, share: 3 },
+  { name: "Apex Ventures", initials: "AV", success: 74, share: 4 },
+];
+function makeOffer(g: GameState, index: number, factor: number): Offer {
+  const c = counterparties[index % counterparties.length];
+  return { ...c, id: "OF-" + g.hour + "-" + index,
+    amountCents: Math.max(1, Math.round(g.valuationCents / 100 * c.share * factor * (.85 + g.world.reputation * .003))),
+    createdHour: g.hour, expiresHour: g.hour + 72,
+    status: "Pending",
+    message: "Our investment committee has authorized a minority equity purchase. The proposed terms are attached below.",
+  };
+}
+export function newGame(difficulty: Difficulty = "Easy"): GameState {
+  const g: GameState = {
+    schema: 3, finance:defaultFinance(), world: createWorld(0, 10_000_000, "MEMBER"), records:blankRecords(0), cashCents: 2_500_000, debtCents: 15_000_000,
+    valuationCents: 10_000_000, ownershipBps: 10_000,
+    positions: {}, priceHistory: Object.fromEntries(companies.map(c => [c.ticker, [c.priceCents, c.priceCents]])),
+    cashHistory: [2_500_000, 2_500_000], difficulty, hour: 0, step: 0, rng: 345891234,
+    offers: [], transactions: [{
+      id: 1, hour: 0, kind: "Opening", description: "Opening capital and outstanding startup loan",
+      cashDelta: 2_500_000, debtDelta: 15_000_000, balance: 2_500_000,
+    }], nextId: 2, revenueCents: 0, expenseCents: 0, feedback: "", feedbackId: 0,
+  };
+  return { ...g, records:createRecords(g), offers: [0, 1, 2].map((i) => makeOffer(g, i, config[difficulty].premium * (0.9 + i * .12))) };
+}
+export function loanCapacity(g:GameState) { return Math.max(0,Math.min(MAX_MONEY-g.cashCents,MAX_MONEY-g.debtCents,Math.round(g.valuationCents*2)-g.debtCents)); }
+export function buybackCost(g:GameState,share:number) { return Math.max(1,Math.round(g.valuationCents*share/100*1.1)); }
+export function investorHoldings(g:GameState) {
+  const held=new Map<string,number>();
+  for(const o of g.offers) if(o.status==="Accepted") held.set(o.name,(held.get(o.name)??0)+o.share*100);
+  for(const t of g.transactions) if(t.kind==="Equity buyback") {try {const x=JSON.parse(t.description);held.set(x.name,(held.get(x.name)??0)-x.share*100);}catch{}}
+  return [...held].filter(([,bps])=>bps>0).map(([name,bps])=>({name,bps}));
+}
+export function priceOf(g: GameState, ticker: string) {
+  const h = g.priceHistory[ticker];
+  return h ? h[h.length - 1] : 0;
+}
+export function totals(g: GameState) {
+  const portfolioCents = companies.reduce((sum, c) => sum + priceOf(g, c.ticker) * (g.positions[c.ticker] || 0), 0);
+  const equityCents = Math.round(g.valuationCents / 10_000 * g.ownershipBps);
+  const currencyCents=currencyCatalog.reduce((sum,c)=>sum+financeOf(g).balances[c.code]*c.rateCents,0);
+  const assetsCents = g.cashCents + portfolioCents + equityCents + currencyCents;
+  return { portfolioCents, equityCents, currencyCents, assetsCents, netWorthCents: assetsCents - g.debtCents };
+}
+export function memberLevel(g: GameState) {
+  const net = totals(g).netWorthCents;
+  if (net >= GOAL_CENTS && g.debtCents === 0 && g.ownershipBps > 0) return "PRINCIPAL";
+  if (net >= 1_000_000_000) return "DIRECTOR";
+  if (net >= 100_000_000) return "EXECUTIVE";
+  if (net >= 0 && g.debtCents === 0) return "ESTABLISHED";
+  return "MEMBER";
+}
+export function gameTime(hour: number) {
+  return "Day " + (Math.floor(hour / 24) + 1) + " · " + String(hour % 24).padStart(2, "0") + ":00";
+}
+function advance(g: GameState): GameState {
+  const c = config[g.difficulty];
+  let rng = g.rng;
+  const random = () => {
+    rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
+    return rng / 4294967296;
+  };
+  const volatility = c.volatility * (g.marketProfile === "Steady" ? .5 : g.marketProfile === "Dynamic" ? 1.6 : 1);
+  const shared = (random() - .5) * volatility;
+  const priceHistory = Object.fromEntries(companies.map(company => {
+    const sectorPhase = Math.sin((g.hour * 5 + g.step) / 47 + company.industry.length);
+    const movement = c.drift * company.drift + shared * .35 + sectorPhase * volatility * .12 + (random() + random() - 1) * volatility * company.volatility;
+    const price = clamp(Math.round(priceOf(g, company.ticker) * (1 + movement)), 1, MAX_PRICE);
+    return [company.ticker, append(g.priceHistory[company.ticker], price)];
+  }));
+  let next: GameState = { ...g, priceHistory, rng, step: (g.step + 1) % STEPS_PER_HOUR };
+  if (next.step !== 0) return next;
+  next.hour += 1;
+  // Operating results accrue once per simulated hour, as the owner's share.
+  const sub = subsidiaryTotals(g);
+  const coreValue = Math.max(0,g.valuationCents-sub.valueCents);
+  const revenue = Math.round((coreValue * c.revenue * (.7 + random() * .6) + sub.revenueCents) * g.ownershipBps / 10000);
+  const expense = Math.round((coreValue * c.expenses * (1 - g.world.efficiencyBps / 10000) * (.8 + random() * .4) + sub.expenseCents) * g.ownershipBps / 10000);
+  const interest = Math.round(g.debtCents * c.rate / 8760);
+  const profit = revenue - expense;
+  const cashDelta = clamp(profit, -g.cashCents, MAX_MONEY - g.cashCents);
+  const shortfall = Math.max(0, -profit - g.cashCents);
+  const debtDelta = Math.min(MAX_MONEY - g.debtCents, interest + shortfall);
+  const valuationCents = clamp(Math.round(coreValue * (1 + c.growth + (random() - .5) * c.volatility))+sub.valueCents, 100_000+sub.valueCents, MAX_MONEY);
+  next = record({
+    ...next, rng, valuationCents,
+    revenueCents: Math.min(MAX_MONEY, g.revenueCents + revenue),
+    expenseCents: Math.min(MAX_MONEY, g.expenseCents + expense),
+    offers: g.offers.map(o => o.status === "Pending" && o.expiresHour <= next.hour
+      ? { ...o, status: "Expired" as const } : o),
+  }, "Operations", "Hourly revenue, expenses and loan interest", cashDelta, debtDelta);
+  if (next.hour % 24 === 0 && next.ownershipBps >= 200) {
+    const index = Math.floor(random() * counterparties.length);
+    next = { ...next, rng, offers: [...next.offers, makeOffer(next, index, c.premium * (.8 + random() * .4))] };
+    next.rng = rng;
+  }
+  next = advanceWorld(next, random);
+  next = advanceNegotiations(next);
+  return { ...next, rng };
+}
+function mutate(g: GameState, a: Action): GameState {
+  switch (a.type) {
+    case "tick": return advance(g);
+    case "convert": case "subsidiary-buy": case "subsidiary-sell": case "subsidiary-toggle":
+    case "debt-restructure": case "debt-recovery": return financialExtensionAction(g,a);
+    case "watch": {
+      if (!companies.some(c=>c.ticker===a.ticker)) return g;
+      const list=g.watchlist??[];
+      return {...g,watchlist:list.includes(a.ticker)?list.filter(t=>t!==a.ticker):[...list,a.ticker]};
+    }
+    case "market-profile": return ["Steady","Standard","Dynamic"].includes(a.value)?feedback({...g,marketProfile:a.value},"Market profile updated."):g;
+    case "borrow": {
+      if (!Number.isSafeInteger(a.cents)||a.cents<100||a.cents>loanCapacity(g)) return feedback(g,"Amount exceeds available fictional credit.");
+      return feedback(record(g,"Loan draw","Additional fictional business credit",a.cents,a.cents),"Credit settled.");
+    }
+    case "buyback": {
+      const held=investorHoldings(g).find(i=>i.name===a.name)?.bps??0;
+      if (!Number.isSafeInteger(a.share)||a.share<1||a.share*100>held||g.ownershipBps+a.share*100>10000) return feedback(g,"Invalid ownership amount.");
+      const cost=buybackCost(g,a.share);
+      if(cost>g.cashCents) return feedback(g,"Insufficient capital.");
+      const next=record({...g,ownershipBps:g.ownershipBps+a.share*100},"Equity buyback",JSON.stringify({name:a.name,share:a.share}),-cost);
+      return feedback({...next,world:{...next.world,rivals:next.world.rivals.map(r=>r.name===a.name?{...r,acquiredBps:Math.max(0,r.acquiredBps-a.share*100)}:r)}},"Equity repurchased.");
+    }
+    case "counter": return submitCounter(g,a.id,a.share,a.cents);
+    case "proposal": return resolveProposal(g, a.id, a.accept);
+    case "read-message": return { ...g, world:{ ...g.world, messages:g.world.messages.map(m => m.id === a.id ? { ...m, read:true } : m) } };
+    case "difficulty":
+      return difficulties.includes(a.value) ? feedback({ ...g, difficulty: a.value }, "Difficulty updated.") : g;
+    case "trade": {
+      const price = priceOf(g, a.ticker);
+      const qty = a.quantity;
+      const owned = g.positions[a.ticker] || 0;
+      if (!price || !Number.isSafeInteger(qty) || qty < 1 || qty > MAX_SHARES)
+        return feedback(g, "Enter a valid whole share quantity.");
+      const total = price * qty;
+      if (a.buy && (total > g.cashCents || owned + qty > MAX_SHARES)) return feedback(g, "Insufficient capital or position limit reached.");
+      if (!a.buy && (qty > owned || g.cashCents + total > MAX_MONEY)) return feedback(g, "Insufficient shares or account limit reached.");
+      const updated = { ...g, positions: { ...g.positions, [a.ticker]: owned + (a.buy ? qty : -qty) } };
+      return feedback(record(updated, a.buy ? "Buy" : "Sell", qty + " shares of " + a.ticker, a.buy ? -total : total), "Transaction settled.");
+    }
+    case "offer": {
+      const o = g.offers.find(x => x.id === a.id);
+      if (!o || o.status !== "Pending" || o.expiresHour <= g.hour) return feedback(g, "This offer is no longer open.");
+      const n=negotiationFor(g,o.id);
+      if (n?.rounds[n.rounds.length-1]?.status==="Awaiting") return feedback(g,"Wait for the counteroffer response before deciding.");
+      if (a.accept && (g.ownershipBps < o.share * 100 || g.cashCents + o.amountCents > MAX_MONEY)) return feedback(g, "Offer exceeds available equity or account limit.");
+      const updated: GameState = { ...g, offers: g.offers.map(x => x.id === o.id ? { ...x, status: a.accept ? "Accepted" : "Declined" } : x) };
+      if (!a.accept) return feedback(record(updated, "Offer declined", o.name), "Offer declined.");
+      updated.ownershipBps -= o.share * 100;
+      const next = reputation(record(updated, "Equity sale", o.name + " · " + o.share + "% ownership", o.amountCents),1);
+      const rival = next.world.rivals.find(r => r.name === o.name);
+      if (rival) next.world = { ...next.world, rivals:next.world.rivals.map(r => r.id === rival.id
+        ? { ...r, acquiredBps:r.acquiredBps + o.share * 100,
+          netWorthCents:clamp(r.netWorthCents + Math.round(g.valuationCents / 100 * o.share) - o.amountCents,100_000,MAX_MONEY) } : r) };
+      return feedback(next, "Agreement accepted.");
+    }
+    case "repay": {
+      if (!Number.isSafeInteger(a.cents) || a.cents < 1 || a.cents > g.cashCents || a.cents > g.debtCents)
+        return feedback(g, "Enter an amount within your balance and outstanding debt.");
+      return feedback(record(g, "Loan repayment", "Startup loan principal repayment", -a.cents, -a.cents), "Repayment settled.");
+    }
+  }
+}
+
+// The fictional corporate network: persistent messages, decisions and rival profiles.
+export type Rival = {
+  id: string; name: string; industry: string; style: string;
+  valuationCents: number; netWorthCents: number; portfolioCents: number;
+  reputation: number; acquiredBps: number;
+};
+export type Proposal = {
+  id: string; kind: "Expansion" | "Efficiency" | "Acquisition" | "Review";
+  title: string; createdHour: number; expiresHour: number; costCents: number;
+  minImpactBps: number; maxImpactBps: number; durationHours: number;
+  status: "Pending" | "Approved" | "Declined" | "Expired" | "Completed";
+  resolutionHour: number | null; outcome: string;
+};
+export type WorldMessage = {
+  id: string; hour: number; category: "Corporate" | "Market" | "Members" | "Compliance" | "System";
+  sender: string; subject: string; body: string; read: boolean;
+  proposalId?: string; ticker?: string; offerId?: string; reportId?: string;
+};
+export type WorldState = {
+  startedHour: number; reputation: number; efficiencyBps: number;
+  rivals: Rival[]; proposals: Proposal[]; messages: WorldMessage[];
+  nextMessageId: number; highestLevel: string;
+};
+const rivalTemplates = [
+  { id: "meridian", name: "Meridian Capital", industry: "Finance", style: "Conservative", val: 4_500_000, worth: 3_600_000, portfolio: 900_000 },
+  { id: "vortex", name: "Vortex Holdings", industry: "Acquisitions", style: "Aggressive", val: 2_700_000, worth: 2_100_000, portfolio: 420_000 },
+  { id: "sterling", name: "Sterling Group", industry: "Financial services", style: "Established", val: 8_000_000, worth: 6_200_000, portfolio: 1_800_000 },
+  { id: "apex", name: "Apex Ventures", industry: "Technology", style: "Growth", val: 850_000, worth: 620_000, portfolio: 150_000 },
+  { id: "northstar", name: "Northstar Partners", industry: "Diversified", style: "Balanced", val: 1_600_000, worth: 1_300_000, portfolio: 370_000 },
+];
+function addMessage(w: WorldState, hour: number, data: Omit<WorldMessage, "hour" | "read" | "id">): WorldState {
+  return { ...w, nextMessageId: w.nextMessageId + 1, messages: [...w.messages,
+    { ...data, id: "MSG-" + w.nextMessageId, hour, read: false }] };
+}
+function tell(g: GameState, data: Omit<WorldMessage, "hour" | "read" | "id">): GameState {
+  return { ...g, world: addMessage(g.world, g.hour, data) };
+}
+function newProposal(hour: number, value: number, kind: Proposal["kind"]): Proposal {
+  const details = {
+    Expansion: { title: "Regional expansion", cost: .055, min: -250, max: 1100, duration: 12 },
+    Efficiency: { title: "Operations modernization", cost: .025, min: -50, max: 480, duration: 8 },
+    Acquisition: { title: "Subsidiary acquisition", cost: .08, min: -400, max: 1600, duration: 16 },
+    Review: { title: "Routine account review", cost: 0, min: 0, max: 0, duration: 0 },
+  }[kind];
+  return { id: "PR-" + hour + "-" + kind, kind, title: details.title,
+    createdHour: hour, expiresHour: hour + (kind === "Review" ? 48 : 72),
+    costCents: Math.round(value * details.cost), minImpactBps: details.min,
+    maxImpactBps: details.max, durationHours: details.duration, status: "Pending",
+    resolutionHour: null, outcome: "" };
+}
+function proposalMessage(w: WorldState, p: Proposal, hour: number) {
+  return addMessage({ ...w, proposals: [...w.proposals, p] }, hour, {
+    category: p.kind === "Review" ? "Compliance" : "Corporate",
+    sender: p.kind === "Review" ? "Fictional Regulatory Office" : "Executive Management",
+    subject: p.title,
+    body: p.kind === "Review"
+      ? "A routine fictional account review is due. Confirm that the company records are ready for review before the deadline. There is no charge for confirming. A missed deadline can incur a simulated administrative penalty."
+      : "The management team has submitted a proposal for your approval. The projected valuation range is uncertain; actual results will be reported after the project completes.",
+    proposalId: p.id,
+  });
+}
+function createWorld(hour: number, valuationCents: number, level: string): WorldState {
+  let w: WorldState = {
+    startedHour: hour, reputation: 50, efficiencyBps: 0,
+    rivals: rivalTemplates.map((r,i) => ({
+      id:r.id, name:r.name, industry:r.industry, style:r.style,
+      valuationCents:r.val * 100, netWorthCents:r.worth * 100,
+      portfolioCents:r.portfolio * 100, reputation: 65 + i * 4, acquiredBps: 0,
+    })),
+    proposals: [], messages: [], nextMessageId: 1, highestLevel: level,
+  };
+  w = addMessage(w, hour, { category:"System", sender:"Private Register", subject:"Operating brief",
+    body:"Your corporate network is active. Member reports, management proposals and simulated account reviews will arrive as active play progresses." });
+  return proposalMessage(w, newProposal(hour, valuationCents, "Expansion"), hour);
+}
+function reputation(g: GameState, delta: number): GameState {
+  return { ...g, world: { ...g.world, reputation: clamp(g.world.reputation + delta, 0, 100) } };
+}
+function updateProposal(g: GameState, proposal: Proposal): GameState {
+  return { ...g, world: { ...g.world, proposals: g.world.proposals.map(p => p.id === proposal.id ? proposal : p) } };
+}
+function changeValuation(g: GameState, bps: number): GameState {
+  const subValue=subsidiaryTotals(g).valueCents;
+  return { ...g, valuationCents: clamp(Math.round((g.valuationCents-subValue) * (1 + bps / 10000))+subValue, 100_000+subValue, MAX_MONEY) };
+}
+function fmt(amountCents: number) {
+  return (amountCents / 100).toLocaleString("en-US", { style:"currency", currency:"USD" });
+}
+// Charges always use the central cash account. If cash is insufficient,
+// the unpaid portion is recorded as a simulated liability, never a negative cash balance.
+function charge(g: GameState, kind: string, description: string, amount: number): GameState {
+  const paid = Math.min(g.cashCents, amount);
+  const unpaid = Math.min(MAX_MONEY - g.debtCents, amount - paid);
+  return record({ ...g, expenseCents: Math.min(MAX_MONEY, g.expenseCents + paid + unpaid) },
+    kind, description, -paid, unpaid);
+}
+function resolveProposal(g: GameState, id: string, accept: boolean): GameState {
+  const p = g.world.proposals.find(item => item.id === id);
+  if (!p || p.status !== "Pending" || p.expiresHour <= g.hour) return feedback(g, "This decision is no longer open.");
+  if (p.kind === "Review") {
+    if (!accept) return feedback(g, "The review remains open until completed or its deadline passes.");
+    let next = updateProposal(g, { ...p, status:"Completed", outcome:"Company records confirmed. Review closed." });
+    next = reputation(next, 3);
+    next = record(next, "Account review", "Routine fictional review completed");
+    return feedback(tell(next, { category:"Compliance", sender:"Fictional Regulatory Office",
+      subject:"Review completed", body:"The routine review has been recorded as complete." }), "Review completed.");
+  }
+  if (!accept) return feedback(record(updateProposal(g, { ...p, status:"Declined", outcome:"Management proposal declined." }),
+    "Proposal declined", p.title), "Proposal declined.");
+  if (g.ownershipBps === 0) return feedback(g, "You must retain company equity to fund a project.");
+  if (p.costCents > g.cashCents) return feedback(g, "Insufficient operating capital for this project.");
+  let next = charge(g, "Project funding", p.title, p.costCents);
+  next = updateProposal(next, { ...p, status:"Approved", resolutionHour:g.hour + p.durationHours, outcome:"Project in progress." });
+  return feedback(next, "Project approved. Results will arrive in " + p.durationHours + " simulated hours.");
+}
+function advanceWorld(g: GameState, random: () => number): GameState {
+  let next = g;
+  const age = g.hour - g.world.startedHour;
+  const favor = g.difficulty === "Easy" ? .76 : g.difficulty === "Normal" ? .55 : .38;
+  // First settle existing deadlines and completed projects.
+  for (const p of g.world.proposals) {
+    if (p.status === "Pending" && p.expiresHour <= g.hour) {
+      if (p.kind === "Review") {
+        const fee = Math.round(next.valuationCents * (g.difficulty === "Easy" ? .003 : g.difficulty === "Normal" ? .006 : .012) * next.ownershipBps / 10000);
+        next = charge(next, "Review penalty", "Missed fictional review deadline", fee);
+        next = reputation(next, -5);
+        next = updateProposal(next, { ...p, status:"Expired", outcome:"Missed deadline. Administrative charge: " + fmt(fee) + "." });
+        next = tell(next, { category:"Compliance", sender:"Fictional Regulatory Office", subject:"Review deadline missed",
+          body:"An administrative charge of " + fmt(fee) + " has been recorded. Any unpaid amount is added to liabilities.", proposalId:p.id });
+      } else next = updateProposal(next, { ...p, status:"Expired", outcome:"The proposal expired without approval." });
+    } else if (p.status === "Approved" && p.resolutionHour !== null && p.resolutionHour <= g.hour) {
+      const success = random() < favor;
+      const impact = Math.round(success ? p.maxImpactBps * (.35 + random() * .65) : p.minImpactBps * (.3 + random() * .7));
+      const priorValue=next.valuationCents;
+      next = changeValuation(next, impact);
+      const addedValue=next.valuationCents-priorValue;
+      if(success && p.kind==="Acquisition" && addedValue>0) {
+        const f=financeOf(next);
+        const subsidiary:Subsidiary={id:"project-"+p.id,name:"Regional Services "+p.createdHour,industry:"Business services",
+          valueCents:addedValue,revenueCents:Math.round(addedValue*.004),expenseCents:Math.round(addedValue*.0015),active:true,acquiredHour:g.hour};
+        next={...next,finance:{...f,subsidiaries:[...f.subsidiaries,subsidiary]}};
+      }
+      const reducedCosts = success && p.kind === "Efficiency" && next.world.efficiencyBps < 2500;
+      if (reducedCosts) next = { ...next, world:{ ...next.world, efficiencyBps: Math.min(2500, next.world.efficiencyBps + 400) } };
+      next = reputation(next, success ? 4 : -3);
+      const outcome = "Valuation impact: " + (impact >= 0 ? "+" : "") + (impact / 100).toFixed(2) + "%." +
+        (reducedCosts ? " Future operating costs were reduced." : "") + (success && p.kind==="Acquisition" && addedValue>0 ? " The acquired unit is now in your subsidiary register." : "");
+      next = record(next, "Project completed", p.title + " · " + outcome);
+      next = updateProposal(next, { ...p, status:"Completed", outcome });
+      next = tell(next, { category:"Corporate", sender:"Executive Management", subject:p.title + " · Results", body:outcome, proposalId:p.id });
+    }
+  }
+  // Competitors evolve on their own, even if the user takes no financial actions.
+  if (age > 0 && age % 6 === 0) {
+    const rivals = next.world.rivals.map((r,i) => {
+      const movement = (g.difficulty === "Easy" ? .0005 : g.difficulty === "Normal" ? .002 : .004)
+        + (random() - .5) * ([.012,.045,.018,.035,.022][i] ?? .02);
+      const portfolioMovement = movement * .6 + (random() - .5) * .015;
+      return { ...r,
+        valuationCents:clamp(Math.round(r.valuationCents * (1 + movement)),100_000, MAX_MONEY),
+        netWorthCents:clamp(Math.round(r.netWorthCents * (1 + movement * .8)),100_000,MAX_MONEY),
+        portfolioCents:clamp(Math.round(r.portfolioCents * (1 + portfolioMovement)),0,MAX_MONEY),
+        reputation:clamp(r.reputation + (movement > .004 ? 1 : movement < -.004 ? -1 : 0),0,100),
+      };
+    });
+    next = { ...next, world:{ ...next.world, rivals } };
+  }
+  // A linked development every twelve simulated hours: actual financial or market impact.
+  if (age > 0 && age % 12 === 0) {
+    const positive = random() < favor;
+    const category = Math.floor(random() * 3);
+    if (category === 0) {
+      const amount = Math.round(next.valuationCents * (.004 + random() * .008) * next.ownershipBps / 10000);
+      const impact = positive ? 70 + Math.round(random() * 130) : -50 - Math.round(random() * 100);
+      next = changeValuation(next, impact);
+      if (positive) {
+        const paid = Math.min(MAX_MONEY - next.cashCents, amount);
+        next = record({ ...next, revenueCents:Math.min(MAX_MONEY, next.revenueCents + paid) }, "Client contract", "New client contract settled", paid);
+      } else next = charge(next, "Operating setback", "Unexpected service cost", amount);
+      next = reputation(next, positive ? 2 : -2);
+      next = tell(next, { category:"Corporate", sender:"Executive Management", subject:positive ? "Client contract settled" : "Unexpected operating cost",
+        body:(positive ? "Contract proceeds: " : "Additional cost: ") + fmt(amount) +
+          ". Company valuation adjusted " + (impact / 100).toFixed(2) + "%." });
+    } else if (category === 1) {
+      const asset = companies[Math.floor(random() * companies.length)];
+      const old = priceOf(next,asset.ticker);
+      const movement = (positive ? 1 : -1) * (.012 + random() * .038);
+      const price = clamp(Math.round(old * (1 + movement)),1,MAX_PRICE);
+      next = { ...next, priceHistory:{ ...next.priceHistory, [asset.ticker]:append(next.priceHistory[asset.ticker],price) } };
+      next = tell(next, { category:"Market", sender:"Research Desk", subject:asset.name + " bulletin",
+        body:(positive ? "A strong fictional earnings report " : "A weaker fictional outlook ") +
+          "moved " + asset.ticker + " to " + fmt(price) + " from " + fmt(old) + ".", ticker:asset.ticker });
+    } else {
+      const r = next.world.rivals[Math.floor(random() * next.world.rivals.length)];
+      const movement = (random() < .55 ? 1 : -1) * (.012 + random() * .04);
+      const updated = { ...r, valuationCents:clamp(Math.round(r.valuationCents * (1 + movement)),100_000,MAX_MONEY),
+        netWorthCents:clamp(Math.round(r.netWorthCents * (1 + movement * .75)),100_000,MAX_MONEY) };
+      next = { ...next, world:{ ...next.world, rivals:next.world.rivals.map(x => x.id === r.id ? updated : x) } };
+      next = tell(next, { category:"Members", sender:"Private Research Desk", subject:r.name + (movement > 0 ? " expansion" : " restructuring"),
+        body:"The member's estimated company valuation changed by " + (movement*100).toFixed(2) + "%." });
+    }
+  }
+  if (age > 0 && age % 24 === 0 && next.ownershipBps > 0) {
+    const senior = ["ESTABLISHED","EXECUTIVE","DIRECTOR","PRINCIPAL"].includes(memberLevel(next));
+    const kind = senior && random() < .4 ? "Acquisition" : random() < .5 ? "Efficiency" : "Expansion";
+    next = { ...next, world:proposalMessage(next.world, newProposal(g.hour,next.valuationCents,kind), g.hour) };
+  }
+  if (age >= 12 && (age - 12) % 72 === 0) {
+    next = { ...next, world:proposalMessage(next.world, newProposal(g.hour,next.valuationCents,"Review"),g.hour) };
+  }
+  return next;
+}
+function syncMemberLevel(g: GameState): GameState {
+  const level = memberLevel(g);
+  const levels = ["MEMBER","ESTABLISHED","EXECUTIVE","DIRECTOR","PRINCIPAL"];
+  if (levels.indexOf(level) <= levels.indexOf(g.world.highestLevel)) return g;
+  return tell({ ...g, world:{ ...g.world, highestLevel:level } }, {
+    category:"System", sender:"Private Register", subject:"Membership classification updated",
+    body:"Current classification: " + level + ". " +
+      (level === "MEMBER" ? "Standard corporate services remain available." : "Acquisition proposals are now eligible while this classification is maintained."),
+  });
+}
+
+// Financial statements and equity negotiations. All financial mutations still
+// settle through the existing central ledger, never through a separate balance.
+export type CounterRound = {
+  requestedShare: number; requestedCents: number; submittedHour: number; dueHour: number;
+  status: "Awaiting" | "Accepted terms" | "Revised terms" | "Rejected" | "Expired";
+  responseShare: number | null; responseCents: number | null;
+};
+export type Negotiation = {
+  offerId: string; originalShare: number; originalCents: number; rounds: CounterRound[];
+};
+export type StatementKind = "Daily" | "Weekly" | "Monthly";
+export const statementHours: Record<StatementKind, number> = { Daily:24, Weekly:168, Monthly:720 };
+export type Snapshot = {
+  hour: number; txId: number; cashCents: number; debtCents: number;
+  valuationCents: number; ownershipBps: number; portfolioCents: number;
+  equityCents: number; currencyCents?:number; netWorthCents: number; revenueCents: number; expenseCents: number;
+};
+export type Statement = {
+  id: string; kind: StatementKind; opening: Snapshot; closing: Snapshot;
+  cashInCents: number; cashOutCents: number; tradeFlowCents: number;
+  investmentChangeCents: number; currencyChangeCents?:number; equityProceedsCents: number; repaymentCents: number;
+  revenueCents: number; expenseCents: number; transactionCount: number;
+};
+export type Milestone = { id: string; hour: number; title: string; description: string };
+export type RecordsState = {
+  startedHour: number; snapshots: Snapshot[]; statements: Statement[];
+  negotiations: Negotiation[]; milestones: Milestone[];
+};
+const MAX_COUNTER_ROUNDS = 3;
+export function negotiationFor(g: GameState, offerId: string) {
+  return g.records.negotiations.find(n => n.offerId === offerId);
+}
+function submitCounter(g: GameState, id: string, share: number, cents: number): GameState {
+  const o = g.offers.find(x=>x.id===id);
+  const n = negotiationFor(g,id);
+  const last = n?.rounds[n.rounds.length - 1];
+  if (!o || o.status !== "Pending" || g.hour + 2 >= o.expiresHour)
+    return feedback(g,"There is not enough time left to negotiate this offer.");
+  if (last?.status === "Awaiting" || (n?.rounds.length || 0) >= MAX_COUNTER_ROUNDS)
+    return feedback(g,"There is a pending response or the negotiation limit has been reached.");
+  if (!Number.isSafeInteger(share) || share < 1 || share > 25 || share * 100 > g.ownershipBps
+    || !Number.isSafeInteger(cents) || cents < 100 || cents > MAX_MONEY)
+    return feedback(g,"Enter a valid whole equity percentage and amount within the account limits.");
+  const round: CounterRound = {
+    requestedShare:share, requestedCents:cents, submittedHour:g.hour, dueHour:g.hour+2,
+    status:"Awaiting", responseShare:null, responseCents:null,
+  };
+  const updated: Negotiation = { offerId:id, originalShare:n?.originalShare ?? o.share,
+    originalCents:n?.originalCents ?? o.amountCents, rounds:[...(n?.rounds ?? []),round] };
+  const next = { ...g, records:{ ...g.records, negotiations:n
+    ? g.records.negotiations.map(x=>x.offerId===id?updated:x) : [...g.records.negotiations,updated] } };
+  return feedback(record(next,"Counteroffer submitted", o.name + " · " + share + "% for " + fmt(cents)),
+    "Counteroffer sent. Response expected in two simulated hours.");
+}
+function advanceNegotiations(g: GameState): GameState {
+  let next = g;
+  for (const n of g.records.negotiations) {
+    const round = n.rounds[n.rounds.length-1];
+    if (round.status !== "Awaiting" || round.dueHour > g.hour) continue;
+    const o = next.offers.find(x=>x.id===n.offerId);
+    let response: CounterRound = { ...round, status:"Expired" };
+    if (o && o.status==="Pending" && o.expiresHour>g.hour) {
+      // Fictional investor's buying mandate. A reply is conditional on the
+      // size, asking price, current reputation and simulation difficulty.
+      const tolerance = (g.difficulty==="Easy"?1.14:g.difficulty==="Normal"?1.06:1.0)
+        + (g.world.reputation-50)*.0015;
+      const maxShare = Math.min(25,Math.floor(next.ownershipBps/100),Math.max(1,Math.floor(n.originalShare*1.75)));
+      const minShare = Math.min(maxShare,Math.max(1,Math.ceil(n.originalShare*.5)));
+      const maxPerPercent = n.originalCents / n.originalShare * tolerance;
+      if (maxShare >= 1 && round.requestedShare>=minShare && round.requestedShare<=maxShare &&
+          round.requestedCents <= Math.floor(maxPerPercent*round.requestedShare)) {
+        response = { ...round, status:"Accepted terms", responseShare:round.requestedShare, responseCents:round.requestedCents };
+      } else if (maxShare >= 1 && round.requestedCents / round.requestedShare <= maxPerPercent*1.65) {
+        const share = clamp(round.requestedShare,minShare,maxShare);
+        response = { ...round, status:"Revised terms", responseShare:share,
+          responseCents: Math.max(1,Math.min(MAX_MONEY,Math.floor(Math.min(maxPerPercent,round.requestedCents/round.requestedShare)*share))) };
+      } else response = { ...round,status:"Rejected" };
+      if (response.responseShare !== null && response.responseCents !== null) {
+        next = { ...next,offers:next.offers.map(x=>x.id===o.id?{ ...x,share:response.responseShare!,
+          amountCents:response.responseCents!, message:"Our committee has returned revised terms. Review the agreement before deciding." }:x) };
+      }
+      next = tell(next,{ category:"Corporate",sender:o.name,subject:"Negotiation response",
+        body:response.responseShare !== null && response.responseCents !== null
+          ? response.status + ": " + response.responseShare + "% for " + fmt(response.responseCents) + ". No ownership has been transferred."
+          : "The counteroffer was rejected. The previous offer remains open until its original deadline.",
+        offerId:o.id });
+    }
+    next = { ...next, records:{ ...next.records, negotiations:next.records.negotiations.map(x=>x.offerId===n.offerId
+      ? { ...x,rounds:[...x.rounds.slice(0,-1),response] } : x) } };
+    next = record(next,"Negotiation response", (o?.name ?? n.offerId) + " · " + response.status);
+  }
+  return next;
+}
+function snapshot(g: GameState): Snapshot {
+  const t=totals(g);
+  return { hour:g.hour,txId:g.nextId-1,cashCents:g.cashCents,debtCents:g.debtCents,
+    valuationCents:g.valuationCents,ownershipBps:g.ownershipBps,portfolioCents:t.portfolioCents,
+    equityCents:t.equityCents,currencyCents:t.currencyCents,netWorthCents:t.netWorthCents,revenueCents:g.revenueCents,expenseCents:g.expenseCents };
+}
+function blankRecords(hour:number): RecordsState {
+  return { startedHour:hour,snapshots:[],statements:[],negotiations:[],milestones:[] };
+}
+function createRecords(g:GameState): RecordsState {
+  return { ...blankRecords(g.hour),snapshots:[snapshot(g)] };
+}
+function buildStatement(g:GameState,kind:StatementKind,opening:Snapshot,closing:Snapshot,id:string): Statement {
+  const tx=g.transactions.filter(t=>t.id>opening.txId && t.id<=closing.txId);
+  const cashInCents=tx.reduce((n,t)=>n+Math.max(0,t.cashDelta),0);
+  const cashOutCents=tx.reduce((n,t)=>n+Math.max(0,-t.cashDelta),0);
+  const tradeFlowCents=tx.filter(t=>t.kind==="Buy"||t.kind==="Sell").reduce((n,t)=>n+t.cashDelta,0);
+  return { id,kind,opening,closing,cashInCents,cashOutCents,tradeFlowCents,
+    investmentChangeCents:closing.portfolioCents-opening.portfolioCents+tradeFlowCents,
+    currencyChangeCents:(closing.currencyCents??0)-(opening.currencyCents??0)+tx.filter(t=>t.kind==="Currency conversion").reduce((n,t)=>n+t.cashDelta,0),
+    equityProceedsCents:tx.filter(t=>t.kind==="Equity sale").reduce((n,t)=>n+t.cashDelta,0),
+    repaymentCents:tx.filter(t=>t.kind==="Loan repayment").reduce((n,t)=>n-t.cashDelta,0),
+    revenueCents:closing.revenueCents-opening.revenueCents,
+    expenseCents:closing.expenseCents-opening.expenseCents,transactionCount:tx.length };
+}
+export function currentStatement(g:GameState,kind:StatementKind): Statement {
+  const fromHour=g.records.startedHour+Math.floor((g.hour-g.records.startedHour)/statementHours[kind])*statementHours[kind];
+  const opening=g.records.snapshots.find(s=>s.hour===fromHour) ?? g.records.snapshots[0];
+  return buildStatement(g,kind,opening,snapshot(g),"current");
+}
+function archiveStatements(g:GameState): GameState {
+  const age=g.hour-g.records.startedHour;
+  if (age<=0 || age%24!==0 || g.records.snapshots[g.records.snapshots.length-1]?.hour===g.hour) return g;
+  const closing=snapshot(g);
+  const snapshots=[...g.records.snapshots,closing];
+  const statements:Statement[]=[];
+  for (const kind of ["Daily","Weekly","Monthly"] as const) {
+    if (age%statementHours[kind]!==0) continue;
+    const opening=snapshots.find(s=>s.hour===g.hour-statementHours[kind]);
+    if (opening) statements.push(buildStatement(g,kind,opening,closing,kind.toUpperCase()+"-"+g.hour));
+  }
+  let next={...g,records:{...g.records,snapshots,statements:[...g.records.statements,...statements]}};
+  for (const statement of statements.filter(s=>s.kind!=="Daily")) {
+    next=tell(next,{category:"System",sender:"Private Register",subject:statement.kind+" statement available",
+      body:"The completed simulated reporting period has been archived.",reportId:statement.id});
+  }
+  return next;
+}
+export type PortfolioPosition = { ticker:string; quantity:number; costCents:number; valueCents:number;
+  realizedCents:number; unrealizedCents:number; averageCents:number };
+export function portfolioBreakdown(g:GameState) {
+  const positions:Record<string,PortfolioPosition>=Object.fromEntries(companies.map(c=>[c.ticker,
+    {ticker:c.ticker,quantity:0,costCents:0,valueCents:0,realizedCents:0,unrealizedCents:0,averageCents:0}]));
+  let valid=true;
+  for(const tx of g.transactions) {
+    if(tx.kind!=="Buy"&&tx.kind!=="Sell") continue;
+    const m=/^(\d+) shares of ([A-Z]+)$/.exec(tx.description);
+    if(!m || !positions[m[2]]) {valid=false;continue;}
+    const p=positions[m[2]], q=Number(m[1]);
+    if(!Number.isSafeInteger(q)||q<=0) {valid=false;continue;}
+    if(tx.kind==="Buy"&&tx.cashDelta<0) {p.quantity+=q;p.costCents-=tx.cashDelta;}
+    else if(tx.kind==="Sell"&&tx.cashDelta>0&&q<=p.quantity) {
+      const cost=q===p.quantity?p.costCents:Math.round(p.costCents/p.quantity*q);
+      p.quantity-=q;p.costCents-=cost;p.realizedCents+=tx.cashDelta-cost;
+    } else valid=false;
+  }
+  for(const p of Object.values(positions)) {
+    if(p.quantity!==(g.positions[p.ticker]||0))valid=false;
+    p.valueCents=priceOf(g,p.ticker)*p.quantity;
+    p.unrealizedCents=p.valueCents-p.costCents;
+    p.averageCents=p.quantity?Math.round(p.costCents/p.quantity):0;
+  }
+  return {valid,positions,realizedCents:Object.values(positions).reduce((n,p)=>n+p.realizedCents,0),
+    unrealizedCents:Object.values(positions).reduce((n,p)=>n+p.unrealizedCents,0)};
+}
+function syncMilestones(g:GameState,notify=true): GameState {
+  const t=totals(g);
+  const candidates=[
+    { id:"first-deal",title:"First agreement",description:"Complete the first equity transaction.",done:g.offers.some(o=>o.status==="Accepted") },
+    { id:"positive-worth",title:"Positive balance sheet",description:"Reach positive personal net worth.",done:t.netWorthCents>0 },
+    { id:"first-project",title:"Operating company",description:"Complete a management project.",done:g.world.proposals.some(p=>p.kind!=="Review"&&p.status==="Completed") },
+    { id:"debt-free",title:"Liabilities settled",description:"Repay all outstanding liabilities.",done:g.debtCents===0 },
+    { id:"million",title:"First million",description:"Reach $1 million in personal net worth.",done:t.netWorthCents>=100_000_000 },
+    { id:"leader",title:"Network leader",description:"Lead the fictional member net-worth standings.",done:g.world.rivals.every(r=>t.netWorthCents>r.netWorthCents) },
+    { id:"principal",title:"Principal ownership",description:"Reach $100 million net worth, settle liabilities and retain company equity.",done:t.netWorthCents>=GOAL_CENTS&&g.debtCents===0&&g.ownershipBps>0 },
+  ];
+  let next=g;
+  for(const {done,...m} of candidates) {
+    if(!done||next.records.milestones.some(x=>x.id===m.id))continue;
+    next={...next,records:{...next.records,milestones:[...next.records.milestones,{...m,hour:g.hour}]}};
+    if(notify) next=tell(next,{category:"System",sender:"Private Register",subject:m.title,
+      body:m.description+" Recorded in the permanent local company history."});
+  }
+  return next;
+}
+
+export function applyAction(g: GameState, a: Action): GameState {
+  let next=syncMilestones(syncMemberLevel(mutate(g,a)));
+  if(next.hour!==g.hour) next=archiveStatements(next);
+  return next;
+}
+// Local prototype save validation. A production server must independently validate writes.
+export function loadGame(raw: string): GameState | null {
+  try {
+    const g = JSON.parse(raw) as Omit<GameState,"schema"|"world"|"records"> & { schema:1 | 2 | 3; world?: WorldState; records?:RecordsState };
+    const natural = (v: unknown, max = MAX_MONEY) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+    const signed = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && Math.abs(v) <= MAX_MONEY;
+    if (!g || (g.schema !== 1 && g.schema !== 2 && g.schema !== 3) || !difficulties.includes(g.difficulty)
+      || !natural(g.cashCents) || !natural(g.debtCents) || !natural(g.valuationCents)
+      || !natural(g.ownershipBps, 10000) || !natural(g.hour) || !natural(g.step, 4)
+      || !natural(g.rng, 4294967295) || !natural(g.nextId) || !natural(g.feedbackId)
+      || !natural(g.revenueCents) || !natural(g.expenseCents)
+      || !g.positions || typeof g.positions !== "object" || !g.priceHistory
+      || !Array.isArray(g.cashHistory) || g.cashHistory.length < 2 || g.cashHistory.length > HISTORY
+      || !g.cashHistory.every(x => natural(x))
+      || !Array.isArray(g.offers) || !g.offers.length || !Array.isArray(g.transactions) || !g.transactions.length)
+      return null;
+    if (Object.keys(g.positions).some(t => !companies.some(c => c.ticker === t) || !natural(g.positions[t], MAX_SHARES))) return null;
+    for (const c of companies) {
+      const h = g.priceHistory[c.ticker];
+      if (!Array.isArray(h) || h.length < 2 || h.length > HISTORY || !h.every(x => natural(x, MAX_PRICE) && x > 0)) return null;
+    }
+    if (g.offers.some(o => !o || typeof o.id !== "string" || typeof o.name !== "string"
+      || typeof o.initials !== "string" || typeof o.message !== "string" || !natural(o.share, 100) || o.share < 1
+      || !natural(o.amountCents) || !natural(o.success, 100) || !natural(o.createdHour) || !natural(o.expiresHour)
+      || !["Pending","Accepted","Declined","Expired"].includes(o.status))) return null;
+    if (g.transactions.some(t => !t || !natural(t.id) || !natural(t.hour) || typeof t.kind !== "string"
+      || typeof t.description !== "string" || !signed(t.cashDelta) || !signed(t.debtDelta) || !natural(t.balance))) return null;
+    if (g.nextId !== g.transactions[g.transactions.length - 1].id + 1 || g.transactions[g.transactions.length - 1].balance !== g.cashCents) return null;
+    if(g.watchlist!==undefined&&(!Array.isArray(g.watchlist)||new Set(g.watchlist).size!==g.watchlist.length||g.watchlist.some(t=>!companies.some(c=>c.ticker===t))))return null;
+    if(g.marketProfile!==undefined&&!['Steady','Standard','Dynamic'].includes(g.marketProfile))return null;
+    if(g.finance!==undefined&&!validFinance(g.finance,g.hour,g.valuationCents))return null;
+    const base = { ...g, finance:g.finance??defaultFinance(), schema:3 as const, world:createWorld(g.hour,g.valuationCents,"MEMBER"), records:blankRecords(g.hour), feedback:"" };
+    if (g.schema === 1) {
+      base.world.highestLevel = memberLevel(base);
+      base.world.rivals = base.world.rivals.map(r => ({ ...r,
+        acquiredBps: Math.min(10000, g.offers.filter(o => o.status === "Accepted" && o.name === r.name).reduce((sum,o) => sum + o.share * 100, 0)) }));
+      return syncMilestones({...base,records:createRecords(base)},false);
+    }
+    const w = g.world;
+    if (!w || !natural(w.startedHour,g.hour) || !natural(w.reputation,100) || !natural(w.efficiencyBps,2500)
+      || !natural(w.nextMessageId) || !["MEMBER","ESTABLISHED","EXECUTIVE","DIRECTOR","PRINCIPAL"].includes(w.highestLevel)
+      || !Array.isArray(w.rivals) || w.rivals.length !== 5 || !Array.isArray(w.proposals) || !Array.isArray(w.messages)) return null;
+    if (w.rivals.some(r => !r || typeof r.id !== "string" || typeof r.name !== "string" || typeof r.industry !== "string"
+      || typeof r.style !== "string" || !natural(r.valuationCents) || !natural(r.netWorthCents) || !natural(r.portfolioCents)
+      || !natural(r.reputation,100) || !natural(r.acquiredBps,10000))) return null;
+    if (w.proposals.some(p => !p || typeof p.id !== "string" || typeof p.title !== "string" || typeof p.outcome !== "string"
+      || !["Expansion","Efficiency","Acquisition","Review"].includes(p.kind)
+      || !["Pending","Approved","Declined","Expired","Completed"].includes(p.status)
+      || !natural(p.createdHour,g.hour) || !natural(p.expiresHour) || !natural(p.costCents)
+      || !signed(p.minImpactBps) || p.minImpactBps < -10000 || p.minImpactBps > 0
+      || !natural(p.maxImpactBps,10000) || !natural(p.durationHours,72)
+      || (p.resolutionHour !== null && !natural(p.resolutionHour)))) return null;
+    if (w.messages.some(m => !m || typeof m.id !== "string" || !natural(m.hour,g.hour) || typeof m.read !== "boolean"
+      || !["Corporate","Market","Members","Compliance","System"].includes(m.category)
+      || typeof m.sender !== "string" || typeof m.subject !== "string" || typeof m.body !== "string"
+      || (m.proposalId !== undefined && !w.proposals.some(p => p.id === m.proposalId))
+      || (m.ticker !== undefined && !companies.some(c => c.ticker === m.ticker)))) return null;
+    if (new Set(w.messages.map(m=>m.id)).size !== w.messages.length || new Set(w.proposals.map(p=>p.id)).size !== w.proposals.length
+      || w.nextMessageId !== w.messages.length + 1) return null;
+    const migrated = { ...base, world:w };
+    if (g.schema===2) return syncMilestones({...migrated,records:createRecords(migrated)},false);
+    const r=g.records;
+    if(!r||!natural(r.startedHour,g.hour)||!Array.isArray(r.snapshots)||!r.snapshots.length||!Array.isArray(r.statements)
+      ||!Array.isArray(r.negotiations)||!Array.isArray(r.milestones))return null;
+    const validSnapshot=(s:Snapshot)=>!!s&&natural(s.hour,g.hour)&&natural(s.txId,g.nextId-1)
+      &&natural(s.cashCents)&&natural(s.debtCents)&&natural(s.valuationCents)&&natural(s.ownershipBps,10000)
+      &&natural(s.portfolioCents,MAX_MONEY*2)&&natural(s.equityCents)&&Number.isSafeInteger(s.netWorthCents)
+      &&(s.currencyCents===undefined||natural(s.currencyCents))&&s.netWorthCents===s.cashCents+s.portfolioCents+s.equityCents+(s.currencyCents??0)-s.debtCents&&natural(s.revenueCents)&&natural(s.expenseCents);
+    if(r.snapshots[0].hour!==r.startedHour||r.snapshots.some((s,i)=>!validSnapshot(s)||s.hour!==r.startedHour+i*24))return null;
+    if(r.statements.some(s=>!s||typeof s.id!=="string"||!["Daily","Weekly","Monthly"].includes(s.kind)
+      ||!validSnapshot(s.opening)||!validSnapshot(s.closing)||s.closing.hour-s.opening.hour!==statementHours[s.kind]
+      ||!natural(s.cashInCents,Number.MAX_SAFE_INTEGER)||!natural(s.cashOutCents,Number.MAX_SAFE_INTEGER)
+      ||!Number.isSafeInteger(s.tradeFlowCents)||!Number.isSafeInteger(s.investmentChangeCents)||(s.currencyChangeCents!==undefined&&!Number.isSafeInteger(s.currencyChangeCents))
+      ||!natural(s.equityProceedsCents,Number.MAX_SAFE_INTEGER)||!natural(s.repaymentCents,Number.MAX_SAFE_INTEGER)
+      ||!natural(s.revenueCents)||!natural(s.expenseCents)||!natural(s.transactionCount)))return null;
+    if(r.negotiations.some(n=>!n||!g.offers.some(o=>o.id===n.offerId)||!natural(n.originalShare,100)||n.originalShare<1
+      ||!natural(n.originalCents)||!Array.isArray(n.rounds)||n.rounds.length<1||n.rounds.length>MAX_COUNTER_ROUNDS
+      ||n.rounds.some((x,i)=>!x||!natural(x.requestedShare,25)||x.requestedShare<1||!natural(x.requestedCents)||x.requestedCents<100
+        ||!natural(x.submittedHour,g.hour)||x.dueHour!==x.submittedHour+2
+        ||!["Awaiting","Accepted terms","Revised terms","Rejected","Expired"].includes(x.status)
+        ||(x.status==="Awaiting"&&(i!==n.rounds.length-1||x.dueHour<=g.hour))
+        ||(["Accepted terms","Revised terms"].includes(x.status)
+          ? !natural(x.responseShare,25)||x.responseShare!<1||!natural(x.responseCents)||x.responseCents!<1
+          :x.responseShare!==null||x.responseCents!==null))))return null;
+    if(r.milestones.some(m=>!m||typeof m.id!=="string"||typeof m.title!=="string"||typeof m.description!=="string"||!natural(m.hour,g.hour)))return null;
+    if(new Set(r.statements.map(s=>s.id)).size!==r.statements.length
+      ||new Set(r.negotiations.map(n=>n.offerId)).size!==r.negotiations.length
+      ||new Set(r.milestones.map(m=>m.id)).size!==r.milestones.length)return null;
+    if(w.messages.some(m=>(m.offerId!==undefined&&!g.offers.some(o=>o.id===m.offerId))||
+      (m.reportId!==undefined&&!r.statements.some(s=>s.id===m.reportId))))return null;
+    return {...migrated,records:r};
+  } catch { return null; }
+}
+
+// Consolidated business assets, not additional personal equity.
+export function subsidiaryTotals(g:GameState) {
+  return financeOf(g).subsidiaries.reduce((sum,s)=>({
+    valueCents:sum.valueCents+s.valueCents,
+    revenueCents:sum.revenueCents+(s.active?s.revenueCents:0),
+    expenseCents:sum.expenseCents+(s.active?s.expenseCents:Math.ceil(s.expenseCents*.2)),
+  }),{valueCents:0,revenueCents:0,expenseCents:0});
+}
+const MAX_UNITS=1_000_000_000;
+export function currencyQuote(code:CurrencyCode,units:number,buy:boolean) {
+  const c=currencyCatalog.find(x=>x.code===code);
+  if(!c||!Number.isSafeInteger(units)||units<1||units>MAX_UNITS)return null;
+  const gross=units*c.rateCents;
+  const fee=Math.ceil(gross/200);
+  return { gross,fee,net:buy?gross+fee:gross-fee };
+}
+export function debtOptions(g:GameState) {
+  const f=financeOf(g),t=totals(g);
+  const restructureFee=Math.min(g.cashCents,Math.ceil(g.debtCents*.02));
+  const restructureRelief=Math.floor(g.debtCents*.12);
+  const restructureAllowed=f.restructuredHour===null&&g.debtCents>t.assetsCents&&g.cashCents<g.debtCents*.15&&restructureRelief>0;
+  const recoveryCash=250_000;
+  const recoveryDebt=Math.min(g.debtCents,Math.floor(t.assetsCents*.75)+recoveryCash);
+  return {restructureFee,restructureRelief,restructureAllowed,recoveryCash,recoveryDebt,
+    recoveryAllowed:f.recoveryHour===null&&g.cashCents<=50_000&&t.netWorthCents<0&&recoveryDebt<g.debtCents&&g.cashCents+recoveryCash<=MAX_MONEY};
+}
+type ExtensionAction=Extract<Action,{type:"convert"|"subsidiary-buy"|"subsidiary-sell"|"subsidiary-toggle"|"debt-restructure"|"debt-recovery"}>;
+function financialExtensionAction(g:GameState,a:ExtensionAction):GameState {
+  const f=financeOf(g);
+  if(a.type==="convert") {
+    const q=currencyQuote(a.code,a.units,a.buy);
+    if(!q)return feedback(g,"Enter a valid number of whole accounting units.");
+    const owned=f.balances[a.code];
+    if(a.buy&&(q.net>g.cashCents||owned+a.units>MAX_UNITS))return feedback(g,"Insufficient cash or unit limit.");
+    if(!a.buy&&(owned<a.units||g.cashCents+q.net>MAX_MONEY))return feedback(g,"Insufficient units or account limit.");
+    return feedback(record({...g,finance:{...f,balances:{...f.balances,[a.code]:owned+(a.buy?a.units:-a.units)}}},
+      "Currency conversion",(a.buy?"USD to ":"Convert to USD: ")+a.code+" · "+a.units+" units · fee "+fmt(q.fee),a.buy?-q.net:q.net),"Conversion settled.");
+  }
+  if(a.type==="subsidiary-buy") {
+    const c=subsidiaryCatalog.find(x=>x.id===a.id);
+    if(!c||f.subsidiaries.some(x=>x.id===c.id)||g.ownershipBps===0||c.costCents>g.cashCents||g.valuationCents+c.costCents>MAX_MONEY)
+      return feedback(g,"Acquisition unavailable or insufficient capital.");
+    const sub:Subsidiary={id:c.id,name:c.name,industry:c.industry,valueCents:c.costCents,revenueCents:c.revenueCents,
+      expenseCents:c.expenseCents,active:true,acquiredHour:g.hour};
+    return feedback(record({...g,valuationCents:g.valuationCents+c.costCents,finance:{...f,subsidiaries:[...f.subsidiaries,sub]}},
+      "Subsidiary acquisition",sub.name,-c.costCents),"Subsidiary acquired.");
+  }
+  if(a.type==="subsidiary-sell"||a.type==="subsidiary-toggle"){
+    const sub=f.subsidiaries.find(x=>x.id===a.id);
+    if(!sub||g.ownershipBps===0)return feedback(g,"This subsidiary is unavailable.");
+    if(a.type==="subsidiary-toggle") return feedback(record({...g,finance:{...f,subsidiaries:f.subsidiaries.map(x=>x.id===sub.id?{...x,active:!x.active}:x)}},
+      "Subsidiary operations",sub.name+" · "+(sub.active?"Paused":"Operating")),"Operating status updated.");
+    const proceeds=Math.round(sub.valueCents*g.ownershipBps/10000);
+    if(g.cashCents+proceeds>MAX_MONEY)return feedback(g,"Account limit reached.");
+    return feedback(record({...g,valuationCents:g.valuationCents-sub.valueCents,finance:{...f,subsidiaries:f.subsidiaries.filter(x=>x.id!==a.id)}},
+      "Subsidiary disposal",sub.name+" · owner-share proceeds",proceeds),"Subsidiary sold.");
+  }
+  const o=debtOptions(g);
+  if(a.type==="debt-restructure"){
+    if(!o.restructureAllowed)return feedback(g,"A restructuring offer is not available.");
+    const next=reputation(record({...g,finance:{...f,restructuredHour:g.hour}},"Debt restructuring",
+      "Fictional lender relief; administration fee "+fmt(o.restructureFee),-o.restructureFee,-o.restructureRelief),-5);
+    return feedback(tell(next,{category:"Corporate",sender:"Internal Credit Office",subject:"Restructuring completed",
+      body:"Fictional loan principal reduced by "+fmt(o.restructureRelief)+". Existing records preserved."}),"Restructuring settled.");
+  }
+  if(!o.recoveryAllowed)return feedback(g,"The insolvency recovery option is not available.");
+  const next=reputation(record({...g,finance:{...f,recoveryHour:g.hour}},"Insolvency recovery",
+    "Fictional recovery plan; original company and existing records retained",o.recoveryCash,o.recoveryDebt-g.debtCents),-15);
+  return feedback(tell(next,{category:"Corporate",sender:"Internal Credit Office",subject:"Recovery plan activated",
+    body:"Operating capital restored and fictional liabilities adjusted to "+fmt(o.recoveryDebt)+"."}),"Recovery plan settled.");
+}
+function validFinance(f:FinanceExtension,hour:number,valuation:number):boolean {
+  const natural=(v:unknown,max=MAX_MONEY)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max;
+  if(!f||!f.balances||Object.keys(f.balances).length!==currencyCatalog.length
+    ||currencyCatalog.some(c=>!natural(f.balances[c.code],MAX_UNITS))
+    ||!Array.isArray(f.subsidiaries)
+    ||(f.restructuredHour!==null&&!natural(f.restructuredHour,hour))
+    ||(f.recoveryHour!==null&&!natural(f.recoveryHour,hour)))return false;
+  if(f.subsidiaries.some(x=>!x||typeof x.id!=="string"||typeof x.name!=="string"||typeof x.industry!=="string"
+    ||!natural(x.valueCents)||x.valueCents<1||!natural(x.revenueCents)||!natural(x.expenseCents)
+    ||!natural(x.acquiredHour,hour)||typeof x.active!=="boolean"))return false;
+  return new Set(f.subsidiaries.map(s=>s.id)).size===f.subsidiaries.length
+    &&f.subsidiaries.reduce((n,s)=>n+s.valueCents,0)<=Math.max(0,valuation-100_000);
+}
